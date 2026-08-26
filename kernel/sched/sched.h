@@ -3106,7 +3106,7 @@ extern void init_fair_task(struct task_struct *p);
 
 extern u64 to_ratio(u64 period, u64 runtime);
 
-extern void init_entity_runnable_average(struct sched_entity *se);
+extern void init_fair_task_fork(struct task_struct *p, bool reset_on_fork);
 extern void post_init_entity_util_avg(struct task_struct *p);
 
 #ifdef CONFIG_NO_HZ_FULL

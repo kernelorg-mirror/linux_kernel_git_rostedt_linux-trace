@@ -1263,7 +1263,7 @@ static unsigned long task_h_load(struct task_struct *p);
 static unsigned long capacity_of(int cpu);
 
 /* Give new sched_entity start runnable values to heavy its load in infant time */
-void init_entity_runnable_average(struct sched_entity *se)
+static void init_entity_runnable_average(struct sched_entity *se)
 {
 	struct sched_avg *sa = &se->avg;
 
@@ -6320,6 +6320,19 @@ static inline void update_misfit_status(struct task_struct *p, struct rq *rq)
 	rq->misfit_task_load = max_t(unsigned long, task_h_load(p), 1);
 }
 
+/*
+ * Drop any custom slice and go back to the default. Used when
+ * sched_setattr()/sched_setscheduler() supply no runtime, and when
+ * sched_reset_on_fork asks for a task's parameters to be reset at fork.
+ */
+static void __resetparam_fair(struct task_struct *p)
+{
+	struct sched_entity *se = &p->se;
+
+	se->custom_slice = 0;
+	se->slice = sysctl_sched_base_slice;
+}
+
 void __setparam_fair(struct task_struct *p, const struct sched_attr *attr)
 {
 	struct sched_entity *se = &p->se;
@@ -6331,8 +6344,7 @@ void __setparam_fair(struct task_struct *p, const struct sched_attr *attr)
 				      NSEC_PER_MSEC/10,   /* HZ=1000 * 10 */
 				      NSEC_PER_MSEC*100); /* HZ=100  / 10 */
 	} else {
-		se->custom_slice = 0;
-		se->slice = sysctl_sched_base_slice;
+		__resetparam_fair(p);
 	}
 }
 
@@ -15413,6 +15425,23 @@ void init_fair_task(struct task_struct *p)
 	init_cfs_throttle_work(p);
 #endif
 #endif
+}
+
+/*
+ * Fork-time setup that depends on the child's scheduling parameters.
+ *
+ * Called from sched_fork() once the child's policy, priority and load weight
+ * are final, i.e. after any sched_reset_on_fork reset, which @reset_on_fork
+ * reports; such a reset also drops any custom slice here. Like
+ * init_fair_task() this runs for every task, whatever class it ends up in.
+ */
+void init_fair_task_fork(struct task_struct *p, bool reset_on_fork)
+{
+	if (reset_on_fork)
+		__resetparam_fair(p);
+
+	/* The initial load_avg is derived from se->load.weight. */
+	init_entity_runnable_average(&p->se);
 }
 
 /*
