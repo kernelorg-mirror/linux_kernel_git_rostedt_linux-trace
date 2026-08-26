@@ -6940,7 +6940,7 @@ static void throttle_cfs_rq_work(struct callback_head *work)
 	}
 }
 
-void init_cfs_throttle_work(struct task_struct *p)
+static void init_cfs_throttle_work(struct task_struct *p)
 {
 	init_task_work(&p->sched_throttle_work, throttle_cfs_rq_work);
 	/* Protect against double add, see throttle_cfs_rq() and throttle_cfs_rq_work() */
@@ -15377,6 +15377,42 @@ static void task_tick_fair(struct rq *rq, struct task_struct *curr, int queued)
 	check_update_overutilized_status(task_rq(curr));
 
 	task_tick_core(rq, curr);
+}
+
+/*
+ * Initialise the fair class' per-task state on fork.
+ *
+ * Called from __sched_fork(), before sched_fork() picks the task's final
+ * scheduling class, so this runs for every task regardless of the policy it
+ * ends up with -- and also from sched_init() for the boot CPU's idle task. It
+ * must therefore only initialise state, never touch a runqueue.
+ *
+ * Unlike init_dl_entity() and init_scx_entity() this takes the task rather
+ * than the entity: the throttle work below is per-task state that lives
+ * outside struct sched_entity.
+ *
+ * The runtime accounting in struct sched_entity (exec_start, sum_exec_runtime,
+ * nr_migrations) is not fair's: every class uses it, and __sched_fork() resets
+ * it.
+ */
+void init_fair_task(struct task_struct *p)
+{
+	p->se.on_rq			= 0;
+	p->se.prev_sum_exec_runtime	= 0;
+	p->se.vruntime			= 0;
+	p->se.vlag			= 0;
+	p->se.rel_deadline		= 0;
+	INIT_LIST_HEAD(&p->se.group_node);
+
+	/* A delayed task cannot be in clone(). */
+	WARN_ON_ONCE(p->se.sched_delayed);
+
+#ifdef CONFIG_FAIR_GROUP_SCHED
+	p->se.cfs_rq			= NULL;
+#ifdef CONFIG_CFS_BANDWIDTH
+	init_cfs_throttle_work(p);
+#endif
+#endif
 }
 
 /*
