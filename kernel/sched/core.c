@@ -4662,26 +4662,19 @@ static void __sched_fork(u64 clone_flags, struct task_struct *p)
 {
 	p->on_rq			= 0;
 
-	p->se.on_rq			= 0;
+	/*
+	 * Runtime accounting. It lives in struct sched_entity but every task
+	 * keeps it, whatever its class: every class accounts through it (see
+	 * update_curr_common()), and it is what user space sees as the task's
+	 * CPU time. So it is core's to reset, not the fair class'.
+	 */
 	p->se.exec_start		= 0;
 	p->se.sum_exec_runtime		= 0;
-	p->se.prev_sum_exec_runtime	= 0;
 	p->se.nr_migrations		= 0;
-	p->se.vruntime			= 0;
-	p->se.vlag			= 0;
-	p->se.rel_deadline		= 0;
-	INIT_LIST_HEAD(&p->se.group_node);
 
-	/* A delayed task cannot be in clone(). */
-	WARN_ON_ONCE(p->se.sched_delayed);
+	init_fair_task(p);
+
 	WARN_ON_ONCE(p->is_blocked);
-
-#ifdef CONFIG_FAIR_GROUP_SCHED
-	p->se.cfs_rq			= NULL;
-#ifdef CONFIG_CFS_BANDWIDTH
-	init_cfs_throttle_work(p);
-#endif
-#endif
 
 #ifdef CONFIG_SCHEDSTATS
 	/* Even if schedstat is disabled, there should not be garbage */
