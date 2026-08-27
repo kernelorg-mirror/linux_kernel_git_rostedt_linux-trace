@@ -6325,7 +6325,7 @@ static inline void update_misfit_status(struct task_struct *p, struct rq *rq)
  * sched_setattr()/sched_setscheduler() supply no runtime, and when
  * sched_reset_on_fork asks for a task's parameters to be reset at fork.
  */
-static void __resetparam_fair(struct task_struct *p)
+void __resetparam_fair(struct task_struct *p)
 {
 	struct sched_entity *se = &p->se;
 
