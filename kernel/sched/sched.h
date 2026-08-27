@@ -3922,6 +3922,7 @@ unsigned long scale_irq_capacity(unsigned long util, unsigned long irq, unsigned
 #endif /* !CONFIG_HAVE_SCHED_AVG_IRQ */
 
 extern void __setparam_fair(struct task_struct *p, const struct sched_attr *attr);
+extern void __resetparam_fair(struct task_struct *p);
 
 #if defined(CONFIG_ENERGY_MODEL) && defined(CONFIG_CPU_FREQ_GOV_SCHEDUTIL)
 

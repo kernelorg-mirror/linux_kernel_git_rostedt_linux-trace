@@ -9107,7 +9107,7 @@ void __init sched_init(void)
 	}
 
 	set_load_weight(&init_task, false);
-	init_task.se.slice = sysctl_sched_base_slice,
+	__resetparam_fair(&init_task);
 
 	/*
 	 * The boot idle thread does lazy MMU switching as well:
