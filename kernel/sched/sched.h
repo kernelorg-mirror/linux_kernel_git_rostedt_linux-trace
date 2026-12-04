@@ -2631,11 +2631,9 @@ static_assert(WF_TTWU == SD_BALANCE_WAKE);
  * slice expiry etc.
  */
 
-#define WEIGHT_IDLEPRIO		3
-#define WMULT_IDLEPRIO		1431655765
+#define WEIGHT_IDLEPRIO		3	/* fair.c: WMULT_IDLEPRIO is 2^32 / this */
 
 extern const int		sched_prio_to_weight[40];
-extern const u32		sched_prio_to_wmult[40];
 
 /*
  * {de,en}queue flags:
@@ -2834,8 +2832,7 @@ struct sched_class {
 	 * sched_reweight_task: task_rq_lock + sched_change
 	 * __setscheduler_parms: task_rq_lock + sched_change
 	 */
-	void (*reweight_task)(struct rq *this_rq, struct task_struct *task,
-			      const struct load_weight *lw);
+	void (*reweight_task)(struct rq *this_rq, struct task_struct *task);
 
 	/*
 	 * sched_rr_get_interval: task_rq_lock
@@ -4316,21 +4313,6 @@ extern int __sched_setscheduler(struct task_struct *p, const struct sched_attr *
 extern int __sched_setaffinity(struct task_struct *p, struct affinity_context *ctx);
 extern const struct sched_class *__setscheduler_class(int policy, int prio);
 extern void sched_reweight_task(struct task_struct *p);
-
-/* The load weight that @p's policy and nice value give it. */
-static inline void task_load_weight(struct task_struct *p, struct load_weight *lw)
-{
-	int prio = p->static_prio - MAX_RT_PRIO;
-
-	if (task_has_idle_policy(p)) {
-		lw->weight = scale_load(WEIGHT_IDLEPRIO);
-		lw->inv_weight = WMULT_IDLEPRIO;
-	} else {
-		lw->weight = scale_load(sched_prio_to_weight[prio]);
-		lw->inv_weight = sched_prio_to_wmult[prio];
-	}
-}
-
 extern void enqueue_task(struct rq *rq, struct task_struct *p, int flags);
 extern bool dequeue_task(struct rq *rq, struct task_struct *p, int flags);
 
