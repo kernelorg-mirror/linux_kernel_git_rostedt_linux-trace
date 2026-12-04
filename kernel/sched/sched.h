@@ -2831,7 +2831,7 @@ struct sched_class {
 			      u64 oldprio);
 
 	/*
-	 * set_load_weight: task_rq_lock + sched_change
+	 * sched_reweight_task: task_rq_lock + sched_change
 	 * __setscheduler_parms: task_rq_lock + sched_change
 	 */
 	void (*reweight_task)(struct rq *this_rq, struct task_struct *task,
@@ -3923,6 +3923,7 @@ unsigned long scale_irq_capacity(unsigned long util, unsigned long irq, unsigned
 
 extern void __setparam_fair(struct task_struct *p, const struct sched_attr *attr);
 extern void __resetparam_fair(struct task_struct *p);
+extern void __setweight_fair(struct task_struct *p);
 
 #if defined(CONFIG_ENERGY_MODEL) && defined(CONFIG_CPU_FREQ_GOV_SCHEDUTIL)
 
@@ -4314,7 +4315,22 @@ static inline int rt_effective_prio(struct task_struct *p, int prio)
 extern int __sched_setscheduler(struct task_struct *p, const struct sched_attr *attr, bool user, bool pi);
 extern int __sched_setaffinity(struct task_struct *p, struct affinity_context *ctx);
 extern const struct sched_class *__setscheduler_class(int policy, int prio);
-extern void set_load_weight(struct task_struct *p, bool update_load);
+extern void sched_reweight_task(struct task_struct *p);
+
+/* The load weight that @p's policy and nice value give it. */
+static inline void task_load_weight(struct task_struct *p, struct load_weight *lw)
+{
+	int prio = p->static_prio - MAX_RT_PRIO;
+
+	if (task_has_idle_policy(p)) {
+		lw->weight = scale_load(WEIGHT_IDLEPRIO);
+		lw->inv_weight = WMULT_IDLEPRIO;
+	} else {
+		lw->weight = scale_load(sched_prio_to_weight[prio]);
+		lw->inv_weight = sched_prio_to_wmult[prio];
+	}
+}
+
 extern void enqueue_task(struct rq *rq, struct task_struct *p, int flags);
 extern bool dequeue_task(struct rq *rq, struct task_struct *p, int flags);
 

@@ -6321,6 +6321,18 @@ static inline void update_misfit_status(struct task_struct *p, struct rq *rq)
 }
 
 /*
+ * Set @p's fair load weight from its policy and nice value, for a task that
+ * is not attached to a cfs_rq: at fork, at boot and when a task enters the
+ * class. Only se.load is written; the caller must derive or resync
+ * se.avg.load_avg from it. A task in the class is reweighted through
+ * reweight_task_fair() instead.
+ */
+void __setweight_fair(struct task_struct *p)
+{
+	task_load_weight(p, &p->se.load);
+}
+
+/*
  * Drop any custom slice and go back to the default. Used when
  * sched_setattr()/sched_setscheduler() supply no runtime, and when
  * sched_reset_on_fork asks for a task's parameters to be reset at fork.
@@ -15430,15 +15442,21 @@ void init_fair_task(struct task_struct *p)
 /*
  * Fork-time setup that depends on the child's scheduling parameters.
  *
- * Called from sched_fork() once the child's policy, priority and load weight
- * are final, i.e. after any sched_reset_on_fork reset, which @reset_on_fork
- * reports; such a reset also drops any custom slice here. Like
- * init_fair_task() this runs for every task, whatever class it ends up in.
+ * Called from sched_fork() once the child's policy and priority are final,
+ * i.e. after any sched_reset_on_fork reset, which @reset_on_fork reports; such
+ * a reset also drops any custom slice here. Like init_fair_task() this runs
+ * for every task, whatever class it ends up in.
  */
 void init_fair_task_fork(struct task_struct *p, bool reset_on_fork)
 {
 	if (reset_on_fork)
 		__resetparam_fair(p);
+
+	/*
+	 * The weight copied from the parent can be stale: other classes do
+	 * not keep se.load, and a reset may have changed the nice value.
+	 */
+	__setweight_fair(p);
 
 	/* The initial load_avg is derived from se->load.weight. */
 	init_entity_runnable_average(&p->se);
@@ -15576,7 +15594,7 @@ static void switching_to_fair(struct rq *rq, struct task_struct *p)
 	 * Tasks may come from classes that don't keep se.load up to date.
 	 * Rebuild it before the task is enqueued.
 	 */
-	set_load_weight(p, false);
+	__setweight_fair(p);
 	update_load_avg_after_reweight(&p->se);
 }
 
