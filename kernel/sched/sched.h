@@ -3104,7 +3104,7 @@ extern void init_fair_task(struct task_struct *p);
 extern u64 to_ratio(u64 period, u64 runtime);
 
 extern void init_fair_task_fork(struct task_struct *p, bool reset_on_fork);
-extern void post_init_entity_util_avg(struct task_struct *p);
+extern void init_fair_task_new(struct task_struct *p);
 
 #ifdef CONFIG_NO_HZ_FULL
 extern bool sched_can_stop_tick(struct rq *rq);
