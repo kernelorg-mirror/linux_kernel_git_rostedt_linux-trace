@@ -16116,6 +16116,56 @@ void show_numa_stats(struct task_struct *p, struct seq_file *m)
 }
 #endif /* CONFIG_NUMA_BALANCING */
 
+/*
+ * Boot-time setup of fair's part of the root task group, from sched_init()
+ * before any runqueue is initialised.
+ */
+void __init init_sched_fair_early(void)
+{
+#ifdef CONFIG_FAIR_GROUP_SCHED
+	root_task_group.cfs_rq = &runqueues.cfs;
+
+	root_task_group.shares = ROOT_TASK_GROUP_LOAD;
+	init_cfs_bandwidth(&root_task_group.cfs_bandwidth, NULL);
+#endif
+}
+
+/*
+ * Boot-time setup of fair's state in @rq, from sched_init() for every possible
+ * CPU. Only rq->cpu and the lock are set up by then: rq->rd is still NULL and
+ * the runqueue is not online.
+ */
+void __init init_sched_fair_rq(struct rq *rq)
+{
+	init_cfs_rq(&rq->cfs);
+#ifdef CONFIG_FAIR_GROUP_SCHED
+	INIT_LIST_HEAD(&rq->leaf_cfs_rq_list);
+	rq->tmp_alone_branch = &rq->leaf_cfs_rq_list;
+	/*
+	 * How much CPU bandwidth does root_task_group get?
+	 *
+	 * In case of task-groups formed through the cgroup filesystem, it
+	 * gets 100% of the CPU resources in the system. This overall
+	 * system CPU resource is divided among the tasks of
+	 * root_task_group and its child task-groups in a fair manner,
+	 * based on each entity's (task or task-group's) weight
+	 * (se->load.weight).
+	 *
+	 * In other words, if root_task_group has 10 tasks of weight
+	 * 1024) and two child groups A0 and A1 (of weight 1024 each),
+	 * then A0's share of the CPU resource is:
+	 *
+	 *	A0's bandwidth = 1024 / (10*1024 + 1024 + 1024) = 8.33%
+	 *
+	 * We achieve this by letting root_task_group's tasks sit
+	 * directly in rq->cfs (i.e root_task_group->se[] = NULL).
+	 */
+	init_tg_cfs_entry(&root_task_group, &rq->cfs, NULL, cpu_of(rq), NULL);
+#endif
+	INIT_LIST_HEAD(&rq->cfs_tasks);
+	fair_server_init(rq);
+}
+
 __init void init_sched_fair_class(void)
 {
 	int i;

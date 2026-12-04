@@ -3082,6 +3082,8 @@ extern void update_max_interval(void);
 
 extern void init_sched_dl_class(void);
 extern void init_sched_rt_class(void);
+extern void init_sched_fair_early(void);
+extern void init_sched_fair_rq(struct rq *rq);
 extern void init_sched_fair_class(void);
 
 extern void resched_curr(struct rq *rq);
