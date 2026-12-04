@@ -976,7 +976,7 @@ print_task(struct seq_file *m, struct rq *rq, struct task_struct *p)
 		entity_eligible(&rq->cfs, &p->se) ? 'E' : 'N',
 		SPLIT_NS(p->se.deadline),
 		p->se.custom_slice ? 'S' : ' ',
-		SPLIT_NS(p->se.slice),
+		SPLIT_NS(task_slice(p)),
 		SPLIT_NS(p->se.sum_exec_runtime),
 		(long long)(p->nvcsw + p->nivcsw),
 		p->prio);
@@ -1497,7 +1497,7 @@ void proc_sched_show_task(struct task_struct *p, struct pid_namespace *ns,
 		P(dl.runtime);
 		P(dl.deadline);
 	} else if (fair_policy(p->policy)) {
-		P(se.slice);
+		__PS("se.slice", task_slice(p));
 	}
 #ifdef CONFIG_SCHED_CLASS_EXT
 	__PS("ext.enabled", task_on_scx(p));

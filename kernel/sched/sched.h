@@ -205,6 +205,16 @@ static inline int fair_policy(int policy)
 	return normal_policy(policy) || policy == SCHED_BATCH;
 }
 
+/*
+ * The slice a non-RT, non-deadline task currently runs with: the one it asked
+ * for with sched_setattr(), as the class limits it, or the default. This is
+ * what sched_getattr() reports as sched_runtime.
+ */
+static inline u64 task_slice(struct task_struct *p)
+{
+	return p->se.slice;
+}
+
 static inline int rt_policy(int policy)
 {
 	return policy == SCHED_FIFO || policy == SCHED_RR;

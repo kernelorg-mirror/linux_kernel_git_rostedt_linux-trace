@@ -590,7 +590,7 @@ recheck:
 	if (unlikely(policy == p->policy)) {
 		if (fair_policy(policy) &&
 		    (attr->sched_nice != task_nice(p) ||
-		     (attr->sched_runtime != p->se.slice)))
+		     (attr->sched_runtime != task_slice(p))))
 			goto change;
 		if (rt_policy(policy) && attr->sched_priority != p->rt_priority)
 			goto change;
@@ -736,7 +736,7 @@ static int _sched_setscheduler(struct task_struct *p, int policy,
 	};
 
 	if (p->se.custom_slice)
-		attr.sched_runtime = p->se.slice;
+		attr.sched_runtime = task_slice(p);
 
 	/* Fixup the legacy SCHED_RESET_ON_FORK hack. */
 	if ((policy != SETPARAM_POLICY) && (policy & SCHED_RESET_ON_FORK)) {
@@ -923,7 +923,7 @@ static void get_params(struct task_struct *p, struct sched_attr *attr, unsigned 
 		attr->sched_priority = p->rt_priority;
 	} else {
 		attr->sched_nice = task_nice(p);
-		attr->sched_runtime = p->se.slice;
+		attr->sched_runtime = task_slice(p);
 	}
 }
 
