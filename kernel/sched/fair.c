@@ -1334,7 +1334,7 @@ static void init_entity_runnable_average(struct sched_entity *se)
  * Finally, that extrapolated util_avg is clamped to the cap (util_avg_cap)
  * if util_avg > util_avg_cap.
  */
-void post_init_entity_util_avg(struct task_struct *p)
+static void post_init_entity_util_avg(struct task_struct *p)
 {
 	struct sched_entity *se = &p->se;
 	struct cfs_rq *cfs_rq = cfs_rq_of(se);
@@ -15501,6 +15501,19 @@ void init_fair_task_fork(struct task_struct *p, bool reset_on_fork)
 
 	/* The initial load_avg is derived from se->load.weight. */
 	init_entity_runnable_average(&p->se);
+}
+
+/*
+ * The last fork-time step, from wake_up_new_task() once the child has been
+ * given a CPU and that CPU's runqueue is locked, just before the child is
+ * enqueued for the first time. Like init_fair_task() and init_fair_task_fork()
+ * this runs for every task, whatever class it ends up in.
+ */
+void init_fair_task_new(struct task_struct *p)
+{
+	lockdep_assert_rq_held(task_rq(p));
+
+	post_init_entity_util_avg(p);
 }
 
 /*

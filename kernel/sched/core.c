@@ -5041,7 +5041,7 @@ void wake_up_new_task(struct task_struct *p)
 		en_flags |= ENQUEUE_RQ_SELECTED;
 	rq = __task_rq_lock(p, &rf);
 	update_rq_clock(rq);
-	post_init_entity_util_avg(p);
+	init_fair_task_new(p);
 
 	activate_task(rq, p, en_flags);
 	trace_sched_wakeup_new(p);
