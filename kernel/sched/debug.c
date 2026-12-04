@@ -975,7 +975,7 @@ print_task(struct seq_file *m, struct rq *rq, struct task_struct *p)
 		SPLIT_NS(p->se.vruntime),
 		entity_eligible(&rq->cfs, &p->se) ? 'E' : 'N',
 		SPLIT_NS(p->se.deadline),
-		p->se.custom_slice ? 'S' : ' ',
+		p->req_slice ? 'S' : ' ',
 		SPLIT_NS(task_slice(p)),
 		SPLIT_NS(p->se.sum_exec_runtime),
 		(long long)(p->nvcsw + p->nivcsw),

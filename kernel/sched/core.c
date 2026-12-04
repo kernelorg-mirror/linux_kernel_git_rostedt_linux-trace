@@ -4913,6 +4913,7 @@ int sched_fork(u64 clone_flags, struct task_struct *p)
 			p->static_prio = NICE_TO_PRIO(0);
 
 		p->prio = p->normal_prio = p->static_prio;
+		p->req_slice = 0;
 
 		/*
 		 * We don't need the reset flag anymore after the fork. It has

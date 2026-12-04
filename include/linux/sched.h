@@ -897,6 +897,16 @@ struct task_struct {
 	struct sched_ext_entity		scx;
 #endif
 	const struct sched_class	*sched_class;
+	/*
+	 * The slice user space asked for with sched_setattr()'s sched_runtime
+	 * under SCHED_NORMAL, SCHED_BATCH or SCHED_EXT, before the class limits
+	 * it; 0 when it asked for none. Like static_prio, it is the task's
+	 * setting and outlives whichever class enforces it: a change to an RT,
+	 * deadline or SCHED_IDLE policy keeps it. It sits here, in a hole,
+	 * as next to rt_priority it would push the cache-aligned se into the
+	 * next cache line.
+	 */
+	u64				req_slice;
 
 #ifdef CONFIG_SCHED_CORE
 	struct rb_node			core_node;
