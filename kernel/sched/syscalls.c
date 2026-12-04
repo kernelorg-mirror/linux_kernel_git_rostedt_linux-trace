@@ -248,10 +248,12 @@ static void __setscheduler_params(struct task_struct *p,
 
 	p->policy = policy;
 
-	if (dl_policy(policy))
+	if (dl_policy(policy)) {
 		__setparam_dl(p, attr);
-	else if (fair_policy(policy))
+	} else if (fair_policy(policy)) {
+		p->req_slice = attr->sched_runtime;
 		__setparam_fair(p, attr);
+	}
 
 	/* rt-policy tasks do not have a timerslack */
 	if (rt_or_dl_task_policy(p)) {
@@ -735,7 +737,7 @@ static int _sched_setscheduler(struct task_struct *p, int policy,
 		.sched_nice	= PRIO_TO_NICE(p->static_prio),
 	};
 
-	if (p->se.custom_slice)
+	if (p->req_slice)
 		attr.sched_runtime = task_slice(p);
 
 	/* Fixup the legacy SCHED_RESET_ON_FORK hack. */
