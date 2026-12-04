@@ -7774,7 +7774,7 @@ static enum hrtimer_restart sched_cfs_period_timer(struct hrtimer *timer)
 	return HRTIMER_RESTART;
 }
 
-void init_cfs_bandwidth(struct cfs_bandwidth *cfs_b, struct cfs_bandwidth *parent)
+static void init_cfs_bandwidth(struct cfs_bandwidth *cfs_b, struct cfs_bandwidth *parent)
 {
 	raw_spin_lock_init(&cfs_b->lock);
 	cfs_b->runtime = 0;
@@ -7991,7 +7991,7 @@ static inline int lb_throttled_hierarchy(struct task_struct *p, int dst_cpu)
 }
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
-void init_cfs_bandwidth(struct cfs_bandwidth *cfs_b, struct cfs_bandwidth *parent) {}
+static void init_cfs_bandwidth(struct cfs_bandwidth *cfs_b, struct cfs_bandwidth *parent) {}
 static void init_cfs_rq_runtime(struct cfs_rq *cfs_rq) {}
 #endif
 
@@ -10383,7 +10383,7 @@ fair_server_pick_task(struct sched_dl_entity *dl_se, struct rq_flags *rf)
 	return pick_task_fair(dl_se->rq, rf);
 }
 
-void fair_server_init(struct rq *rq)
+static void fair_server_init(struct rq *rq)
 {
 	struct sched_dl_entity *dl_se = &rq->fair_server;
 
@@ -15747,7 +15747,7 @@ repick:
 		hrtick_start_fair(rq, p);
 }
 
-void init_cfs_rq(struct cfs_rq *cfs_rq)
+static void init_cfs_rq(struct cfs_rq *cfs_rq)
 {
 	cfs_rq->tasks_timeline = RB_ROOT_CACHED;
 	cfs_rq->zero_vruntime = (u64)(-(1LL << 20));
@@ -15755,6 +15755,10 @@ void init_cfs_rq(struct cfs_rq *cfs_rq)
 }
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
+static void init_tg_cfs_entry(struct task_group *tg, struct cfs_rq *cfs_rq,
+			      struct sched_entity *se, int cpu,
+			      struct sched_entity *parent);
+
 static void task_change_group_fair(struct task_struct *p)
 {
 	/*
@@ -15854,9 +15858,9 @@ void unregister_fair_sched_group(struct task_group *tg)
 	}
 }
 
-void init_tg_cfs_entry(struct task_group *tg, struct cfs_rq *cfs_rq,
-			struct sched_entity *se, int cpu,
-			struct sched_entity *parent)
+static void init_tg_cfs_entry(struct task_group *tg, struct cfs_rq *cfs_rq,
+			      struct sched_entity *se, int cpu,
+			      struct sched_entity *parent)
 {
 	struct rq *rq = cpu_rq(cpu);
 
