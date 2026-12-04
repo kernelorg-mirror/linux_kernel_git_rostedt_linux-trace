@@ -1562,27 +1562,22 @@ int tg_nop(struct task_group *tg, void *data)
 }
 #endif
 
-void set_load_weight(struct task_struct *p, bool update_load)
+/*
+ * Tell @p's current class that its policy or nice value, and so its load
+ * weight, changed. Only classes that use a weight implement ->reweight_task.
+ * The others ignore it, and a class that keeps a weight sets it up itself
+ * when a task enters it (fair in switching_to_fair(), sched_ext when it
+ * enables a task).
+ */
+void sched_reweight_task(struct task_struct *p)
 {
-	int prio = p->static_prio - MAX_RT_PRIO;
 	struct load_weight lw;
 
-	if (task_has_idle_policy(p)) {
-		lw.weight = scale_load(WEIGHT_IDLEPRIO);
-		lw.inv_weight = WMULT_IDLEPRIO;
-	} else {
-		lw.weight = scale_load(sched_prio_to_weight[prio]);
-		lw.inv_weight = sched_prio_to_wmult[prio];
-	}
+	if (!p->sched_class->reweight_task)
+		return;
 
-	/*
-	 * SCHED_OTHER tasks have to update their load when changing their
-	 * weight
-	 */
-	if (update_load && p->sched_class->reweight_task)
-		p->sched_class->reweight_task(task_rq(p), p, &lw);
-	else
-		p->se.load = lw;
+	task_load_weight(p, &lw);
+	p->sched_class->reweight_task(task_rq(p), p, &lw);
 }
 
 #ifdef CONFIG_UCLAMP_TASK
@@ -4923,7 +4918,6 @@ int sched_fork(u64 clone_flags, struct task_struct *p)
 			p->static_prio = NICE_TO_PRIO(0);
 
 		p->prio = p->normal_prio = p->static_prio;
-		set_load_weight(p, false);
 
 		/*
 		 * We don't need the reset flag anymore after the fork. It has
@@ -9106,7 +9100,7 @@ void __init sched_init(void)
 		zalloc_cpumask_var_node(&rq->scratch_mask, GFP_KERNEL, cpu_to_node(i));
 	}
 
-	set_load_weight(&init_task, false);
+	__setweight_fair(&init_task);
 	__resetparam_fair(&init_task);
 
 	/*
