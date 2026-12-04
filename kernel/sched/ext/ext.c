@@ -4696,10 +4696,25 @@ int __scx_init_task(struct scx_sched *sch, struct task_struct *p,
 	return 0;
 }
 
+/*
+ * @p's weight in the cgroup scale BPF schedulers see, from its policy and nice
+ * value through the kernel's nice-to-weight mapping, sched_prio_to_weight[].
+ */
+static u32 scx_task_weight(struct task_struct *p)
+{
+	unsigned long weight;
+
+	if (task_has_idle_policy(p))
+		weight = WEIGHT_IDLEPRIO;
+	else
+		weight = sched_prio_to_weight[p->static_prio - MAX_RT_PRIO];
+
+	return sched_weight_to_cgroup(weight);
+}
+
 static void __scx_enable_task(struct scx_sched *sch, struct task_struct *p)
 {
 	struct rq *rq = task_rq(p);
-	u32 weight;
 
 	lockdep_assert_rq_held(rq);
 
@@ -4714,12 +4729,7 @@ static void __scx_enable_task(struct scx_sched *sch, struct task_struct *p)
 	 * Set the weight before calling ops.enable() so that the scheduler
 	 * doesn't see a stale value if they inspect the task struct.
 	 */
-	if (task_has_idle_policy(p))
-		weight = WEIGHT_IDLEPRIO;
-	else
-		weight = sched_prio_to_weight[p->static_prio - MAX_RT_PRIO];
-
-	p->scx.weight = sched_weight_to_cgroup(weight);
+	p->scx.weight = scx_task_weight(p);
 	p->scx.lazy_resched = sch->ops.flags & SCX_OPS_LAZY_RESCHED;
 
 	if (SCX_HAS_OP(sch, enable)) {
@@ -5079,8 +5089,7 @@ void sched_ext_dead(struct task_struct *p)
 	}
 }
 
-static void reweight_task_scx(struct rq *rq, struct task_struct *p,
-			      const struct load_weight *lw)
+static void reweight_task_scx(struct rq *rq, struct task_struct *p)
 {
 	struct scx_sched *sch = scx_task_sched(p);
 
@@ -5100,7 +5109,7 @@ static void reweight_task_scx(struct rq *rq, struct task_struct *p,
 	if (scx_get_task_state(p) != SCX_TASK_ENABLED)
 		return;
 
-	p->scx.weight = sched_weight_to_cgroup(scale_load_down(lw->weight));
+	p->scx.weight = scx_task_weight(p);
 	if (SCX_HAS_OP(sch, set_weight))
 		SCX_CALL_OP_TASK(sch, set_weight, rq, p, p->scx.weight);
 }

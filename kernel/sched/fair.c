@@ -231,6 +231,32 @@ void __init sched_init_granularity(void)
 	update_sysctl();
 }
 
+/*
+ * Inverse (2^32/x) values of the sched_prio_to_weight[] array, pre-calculated.
+ *
+ * In cases where the weight does not change often, we can use the
+ * pre-calculated inverse to speed up arithmetics by turning divisions
+ * into multiplications:
+ *
+ * sched_prio_to_weight[] (core.c) and WEIGHT_IDLEPRIO (sched.h) are shared;
+ * these inverses are fair's alone. Change them together.
+ */
+static const u32 sched_prio_to_wmult[40] = {
+ /* -20 */     48388,     59856,     76040,     92818,    118348,
+ /* -15 */    147320,    184698,    229616,    287308,    360437,
+ /* -10 */    449829,    563644,    704093,    875809,   1099582,
+ /*  -5 */   1376151,   1717300,   2157191,   2708050,   3363326,
+ /*   0 */   4194304,   5237765,   6557202,   8165337,  10153587,
+ /*   5 */  12820798,  15790321,  19976592,  24970740,  31350126,
+ /*  10 */  39045157,  49367440,  61356676,  76695844,  95443717,
+ /*  15 */ 119304647, 148102320, 186737708, 238609294, 286331153,
+};
+
+static_assert(ARRAY_SIZE(sched_prio_to_wmult) == ARRAY_SIZE(sched_prio_to_weight));
+
+/* 2^32 / WEIGHT_IDLEPRIO */
+#define WMULT_IDLEPRIO		1431655765
+
 #ifndef CONFIG_64BIT
 #define WMULT_CONST	(~0U)
 #define WMULT_SHIFT	32
@@ -4957,17 +4983,32 @@ unsigned long __calc_prop_weight(struct cfs_rq *cfs_rq, struct sched_entity *se,
 	return max(weight, MIN_SHARES);
 }
 
-static void reweight_task_fair(struct rq *rq, struct task_struct *p,
-			       const struct load_weight *lw)
+/* The load weight that @p's policy and nice value give it. */
+static void task_load_weight(struct task_struct *p, struct load_weight *lw)
+{
+	int prio = p->static_prio - MAX_RT_PRIO;
+
+	if (task_has_idle_policy(p)) {
+		lw->weight = scale_load(WEIGHT_IDLEPRIO);
+		lw->inv_weight = WMULT_IDLEPRIO;
+	} else {
+		lw->weight = scale_load(sched_prio_to_weight[prio]);
+		lw->inv_weight = sched_prio_to_wmult[prio];
+	}
+}
+
+static void reweight_task_fair(struct rq *rq, struct task_struct *p)
 {
 	struct sched_entity *se = &p->se;
 	unsigned long weight = NICE_0_LOAD;
+	struct load_weight lw;
 
 	if (se->on_rq)
 		update_curr_fair(rq);
 
-	reweight_entity(cfs_rq_of(se), se, lw->weight);
-	se->load.inv_weight = lw->inv_weight;
+	task_load_weight(p, &lw);
+	reweight_entity(cfs_rq_of(se), se, lw.weight);
+	se->load.inv_weight = lw.inv_weight;
 
 	if (!se->on_rq)
 		return;

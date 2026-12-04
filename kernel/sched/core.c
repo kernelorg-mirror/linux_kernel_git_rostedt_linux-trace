@@ -1563,21 +1563,16 @@ int tg_nop(struct task_group *tg, void *data)
 #endif
 
 /*
- * Tell @p's current class that its policy or nice value, and so its load
- * weight, changed. Only classes that use a weight implement ->reweight_task.
- * The others ignore it, and a class that keeps a weight sets it up itself
+ * Tell @p's current class that its policy or nice value changed. Only classes
+ * that weight their tasks implement ->reweight_task, and each computes the
+ * weight in its own terms. A class that keeps a weight also sets it up itself
  * when a task enters it (fair in switching_to_fair(), sched_ext when it
  * enables a task).
  */
 void sched_reweight_task(struct task_struct *p)
 {
-	struct load_weight lw;
-
-	if (!p->sched_class->reweight_task)
-		return;
-
-	task_load_weight(p, &lw);
-	p->sched_class->reweight_task(task_rq(p), p, &lw);
+	if (p->sched_class->reweight_task)
+		p->sched_class->reweight_task(task_rq(p), p);
 }
 
 #ifdef CONFIG_UCLAMP_TASK
@@ -10639,6 +10634,9 @@ void dump_cpu_task(int cpu)
 }
 
 /*
+ * fair.c keeps pre-calculated inverses of these weights, sched_prio_to_wmult[];
+ * change both together.
+ *
  * Nice levels are multiplicative, with a gentle 10% change for every
  * nice level changed. I.e. when a CPU-bound task goes from nice 0 to
  * nice 1, it will get ~10% less CPU time than another CPU-bound task
@@ -10659,24 +10657,6 @@ const int sched_prio_to_weight[40] = {
  /*   5 */       335,       272,       215,       172,       137,
  /*  10 */       110,        87,        70,        56,        45,
  /*  15 */        36,        29,        23,        18,        15,
-};
-
-/*
- * Inverse (2^32/x) values of the sched_prio_to_weight[] array, pre-calculated.
- *
- * In cases where the weight does not change often, we can use the
- * pre-calculated inverse to speed up arithmetics by turning divisions
- * into multiplications:
- */
-const u32 sched_prio_to_wmult[40] = {
- /* -20 */     48388,     59856,     76040,     92818,    118348,
- /* -15 */    147320,    184698,    229616,    287308,    360437,
- /* -10 */    449829,    563644,    704093,    875809,   1099582,
- /*  -5 */   1376151,   1717300,   2157191,   2708050,   3363326,
- /*   0 */   4194304,   5237765,   6557202,   8165337,  10153587,
- /*   5 */  12820798,  15790321,  19976592,  24970740,  31350126,
- /*  10 */  39045157,  49367440,  61356676,  76695844,  95443717,
- /*  15 */ 119304647, 148102320, 186737708, 238609294, 286331153,
 };
 
 void call_trace_sched_update_nr_running(struct rq *rq, int count)
