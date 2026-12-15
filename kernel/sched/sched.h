@@ -209,9 +209,14 @@ static inline int fair_policy(int policy)
  * The slice a non-RT, non-deadline task currently runs with: the one it asked
  * for with sched_setattr(), as the class limits it, or the default. This is
  * what sched_getattr() reports as sched_runtime.
+ *
+ * Some callers are preemptible, so read it with preemption disabled: the
+ * governor providing the slice is switched with stop_machine(), which only
+ * waits for non-preemptible sections.
  */
 static inline u64 task_slice(struct task_struct *p)
 {
+	guard(preempt)();
 	return p->se.slice;
 }
 
