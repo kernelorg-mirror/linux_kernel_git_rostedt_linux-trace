@@ -9,6 +9,7 @@
 #include <linux/sched/affinity.h>
 #include <linux/sched/autogroup.h>
 #include <linux/sched/cpufreq.h>
+#include <linux/sched/cputime.h>
 #include <linux/sched/deadline.h>
 #include <linux/sched.h>
 #include <linux/sched/loadavg.h>
@@ -386,8 +387,8 @@ extern s64 dl_scaled_delta_exec(struct rq *rq, struct sched_dl_entity *dl_se, s6
  *   dl_se::server_pick() -- nested pick_next_task(); we yield the period if this
  *                           returns NULL.
  *
- *   dl_server_update() -- called from update_curr_common(), propagates runtime
- *                         to the server.
+ *   dl_server_update() -- called from the served class' update_curr(), propagates
+ *                         runtime to the server.
  *
  *   dl_server_start() -- start the server when it has tasks; it will stop
  *			  automatically when there are no more tasks, per
