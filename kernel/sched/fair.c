@@ -1385,30 +1385,23 @@ static s64 update_se(struct rq *rq, struct sched_entity *se)
 
 	se->exec_start = now;
 	if (entity_is_task(se)) {
-		struct task_struct *running = rq->curr;
 		/*
 		 * If se is a task, we account the time against the running
 		 * task, as w/ proxy-exec they may not be the same.
 		 */
-		running->se.exec_start = now;
-		running->se.sum_exec_runtime += delta_exec;
-
-		trace_sched_stat_runtime(running, delta_exec);
-		account_group_exec_runtime(running, delta_exec);
-		account_mm_sched(rq, running, delta_exec);
-
-		cgroup_account_cputime(running, delta_exec);
+		update_task_runtime(rq, task_of(se), now, delta_exec);
+		account_mm_sched(rq, rq->curr, delta_exec);
 	} else {
 		/* If not task, account the time against donor se  */
 		se->sum_exec_runtime += delta_exec;
-	}
 
-	if (schedstat_enabled()) {
-		struct sched_statistics *stats;
+		if (schedstat_enabled()) {
+			struct sched_statistics *stats;
 
-		stats = __schedstats_from_se(se);
-		__schedstat_set(stats->exec_max,
-				max(delta_exec, stats->exec_max));
+			stats = __schedstats_from_se(se);
+			__schedstat_set(stats->exec_max,
+					max(delta_exec, stats->exec_max));
+		}
 	}
 
 	return delta_exec;
@@ -2185,14 +2178,6 @@ static void pref_llc_running_inc(struct rq *rq, struct task_struct *p) {}
 static void pref_llc_running_dec(struct rq *rq, struct task_struct *p) {}
 
 #endif /* CONFIG_SCHED_CACHE */
-
-/*
- * Used by other classes to account runtime.
- */
-s64 update_curr_common(struct rq *rq)
-{
-	return update_se(rq, &rq->donor->se);
-}
 
 /*
  * Update the current task's runtime statistics.

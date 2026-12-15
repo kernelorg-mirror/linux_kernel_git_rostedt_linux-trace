@@ -338,4 +338,29 @@ sched_info_switch(struct rq *rq, struct task_struct *prev, struct task_struct *n
 # define sched_info_switch(rq, t, next)	do { } while (0)
 #endif /* !CONFIG_SCHED_INFO */
 
+/*
+ * Account @delta_exec of run time, ending at @now, to the task running on @rq
+ * on behalf of @donor. With proxy execution the two may differ: the time,
+ * cgroup time included, is the running task's, while the schedstat maximum is
+ * the donor's. Every class does this when its current task's run time advances:
+ * through update_curr_common(), or from its own accounting of the time, as
+ * fair's update_curr() does.
+ */
+static inline void update_task_runtime(struct rq *rq, struct task_struct *donor,
+				       u64 now, s64 delta_exec)
+{
+	struct task_struct *running = rq->curr;
+
+	running->se.exec_start = now;
+	running->se.sum_exec_runtime += delta_exec;
+
+	trace_sched_stat_runtime(running, delta_exec);
+	account_group_exec_runtime(running, delta_exec);
+	cgroup_account_cputime(running, delta_exec);
+
+	if (schedstat_enabled())
+		__schedstat_set(donor->stats.exec_max,
+				max(delta_exec, donor->stats.exec_max));
+}
+
 #endif /* _KERNEL_STATS_H */

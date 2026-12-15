@@ -920,6 +920,27 @@ void update_rq_clock(struct rq *rq)
 	update_rq_clock_task(rq, delta);
 }
 
+/*
+ * Account the run time of the current task since its last update, for a class
+ * that has no accounting of its own to do. Fair accounts its entities in its
+ * own update_curr(), and uses update_task_runtime() for the task part.
+ */
+s64 update_curr_common(struct rq *rq)
+{
+	struct task_struct *donor = rq->donor;
+	u64 now = rq_clock_task(rq);
+	s64 delta_exec;
+
+	delta_exec = now - donor->se.exec_start;
+	if (unlikely(delta_exec <= 0))
+		return delta_exec;
+
+	donor->se.exec_start = now;
+	update_task_runtime(rq, donor, now, delta_exec);
+
+	return delta_exec;
+}
+
 #ifdef CONFIG_SCHED_HRTICK
 /*
  * Use HR-timers to deliver accurate preemption points.
