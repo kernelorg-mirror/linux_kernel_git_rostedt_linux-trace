@@ -9602,8 +9602,15 @@ unsigned long effective_cpu_util(int cpu, unsigned long util_cfs,
 	return min(scale, util);
 }
 
+/*
+ * Called from preemptible thermal and powercap code. The governor providing
+ * cpu_util_cfs() is switched with stop_machine(), which only waits for
+ * non-preemptible sections, so compute the utilization with preemption
+ * disabled.
+ */
 unsigned long sched_cpu_util(int cpu)
 {
+	guard(preempt)();
 	return effective_cpu_util(cpu, cpu_util_cfs(cpu), NULL, NULL);
 }
 
