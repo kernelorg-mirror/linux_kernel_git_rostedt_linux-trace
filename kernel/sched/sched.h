@@ -60,6 +60,7 @@
 #include <linux/seqlock.h>
 #include <linux/softirq.h>
 #include <linux/spinlock_api.h>
+#include <linux/static_call.h>
 #include <linux/static_key.h>
 #include <linux/stop_machine.h>
 #include <linux/syscalls_api.h>
@@ -3003,8 +3004,61 @@ static inline bool sched_fair_runnable(struct rq *rq)
 	return rq->cfs.nr_queued > 0;
 }
 
-extern struct task_struct *pick_task_fair(struct rq *rq, struct rq_flags *rf);
+extern struct task_struct *pick_task_fair(struct rq *rq, struct rq_flags *rf)
+	__must_hold(__rq_lockp(rq));
 extern struct task_struct *pick_task_idle(struct rq *rq, struct rq_flags *rf);
+
+/*
+ * The governor (the class implementing SCHED_{NORMAL,BATCH,IDLE}) is
+ * called from core through sched_gov_<op>() wrappers. Each op is declared
+ * with DECLARE_SCHED_GOV_OP(op) and defined with DEFINE_SCHED_GOV_OP(op),
+ * and calls sched_gov_default_<op>, which maps it to the default
+ * governor chosen in Kconfig.
+ *
+ * Without CONFIG_SCHED_GOVERNORS an op is a direct call to that function.
+ * With it, an op is a static call named sched_gov_<op> (the symbols are
+ * __SCK__sched_gov_<op> and __SCT__sched_gov_<op>; the wrapper shares
+ * the name but is a different thing). A governor switch will repoint the
+ * static calls and use stop_machine() to know that no CPU is inside an
+ * op, so governor ops must be called with preemption disabled.
+ * sched_gov_call() checks that under lockdep, with or without
+ * CONFIG_SCHED_GOVERNORS, so that a wrong caller is caught early.
+ */
+#ifdef CONFIG_SCHED_GOV_DEFAULT_EEVDF
+# define sched_gov_default_pick_task	pick_task_fair
+#endif
+
+#ifdef CONFIG_SCHED_GOVERNORS
+# define DECLARE_SCHED_GOV_OP(op)					\
+	DECLARE_STATIC_CALL(sched_gov_##op, sched_gov_default_##op)
+# define DEFINE_SCHED_GOV_OP(op)					\
+	DEFINE_STATIC_CALL(sched_gov_##op, sched_gov_default_##op)
+# define __sched_gov_op(op)		static_call(sched_gov_##op)
+#else
+# define DECLARE_SCHED_GOV_OP(op)					\
+	static __always_inline typeof(sched_gov_default_##op) *		\
+	__sched_gov_##op(void)						\
+	{								\
+		return sched_gov_default_##op;				\
+	}
+# define DEFINE_SCHED_GOV_OP(op)
+# define __sched_gov_op(op)		(__sched_gov_##op())
+#endif
+
+#define sched_gov_call(op, ...)						\
+({									\
+	lockdep_assert_preemption_disabled();				\
+	__sched_gov_op(op)(__VA_ARGS__);				\
+})
+
+DECLARE_SCHED_GOV_OP(pick_task);
+
+static __always_inline struct task_struct *
+sched_gov_pick_task(struct rq *rq, struct rq_flags *rf)
+	__must_hold(__rq_lockp(rq))
+{
+	return sched_gov_call(pick_task, rq, rf);
+}
 
 #define SCA_CHECK		0x01
 #define SCA_MIGRATE_DISABLE	0x02

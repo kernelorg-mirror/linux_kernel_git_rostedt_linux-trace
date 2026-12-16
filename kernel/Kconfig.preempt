@@ -198,3 +198,37 @@ config SCHED_CLASS_EXT
 config PREFERRED_CPU
 	bool
 	depends on SMP && PARAVIRT
+
+config SCHED_GOVERNORS
+	bool "Runtime-switchable SCHED_OTHER governors"
+	help
+	  The scheduling class that runs SCHED_NORMAL, SCHED_BATCH and
+	  SCHED_IDLE tasks is called the governor. Without this option the
+	  kernel has exactly one governor, chosen below, and the scheduler
+	  calls it directly.
+
+	  With this option the scheduler calls the governor through static
+	  calls, so that the governor can be changed at run time. With
+	  HAVE_STATIC_CALL_INLINE each call is patched into a direct call and
+	  the overhead is negligible. With HAVE_STATIC_CALL alone each call
+	  goes through a trampoline that jumps to the governor. On other
+	  architectures every governor call in the scheduler's hot paths
+	  becomes an indirect call.
+
+	  If unsure, say N.
+
+choice
+	prompt "Default SCHED_OTHER governor"
+	default SCHED_GOV_DEFAULT_EEVDF
+	help
+	  The governor that schedules SCHED_NORMAL, SCHED_BATCH and
+	  SCHED_IDLE tasks. Without SCHED_GOVERNORS it is the only one built
+	  in; with it, it is the one in use at boot.
+
+config SCHED_GOV_DEFAULT_EEVDF
+	bool "EEVDF"
+	help
+	  The Earliest Eligible Virtual Deadline First scheduler, the fair
+	  scheduling class.
+
+endchoice
