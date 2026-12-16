@@ -6334,6 +6334,8 @@ static void prev_balance(struct rq *rq, struct rq_flags *rf)
 	}
 }
 
+DEFINE_SCHED_GOV_OP(pick_task);
+
 /*
  * Pick up the highest-prio task:
  */
@@ -6351,14 +6353,14 @@ __pick_next_task(struct rq *rq, struct rq_flags *rf)
 
 	/*
 	 * Optimization: we know that if all tasks are in the fair class we can
-	 * call that function directly, but only if the @prev task wasn't of a
-	 * higher scheduling class, because otherwise those lose the
+	 * call the governor's pick directly, but only if the @prev task wasn't
+	 * of a higher scheduling class, because otherwise those lose the
 	 * opportunity to pull in more work from other CPUs.
 	 */
 	if (likely(!sched_class_above(rq->donor->sched_class, &fair_sched_class) &&
 		   rq->nr_running == rq->nr_gov_queued)) {
 
-		p = pick_task_fair(rq, rf);
+		p = sched_gov_pick_task(rq, rf);
 		if (unlikely(p == RETRY_TASK))
 			goto restart;
 
