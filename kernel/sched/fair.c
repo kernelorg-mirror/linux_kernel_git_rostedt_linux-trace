@@ -6394,7 +6394,6 @@ void __setparam_fair(struct task_struct *p, const struct sched_attr *attr)
 {
 	struct sched_entity *se = &p->se;
 
-	p->static_prio = NICE_TO_PRIO(attr->sched_nice);
 	if (attr->sched_runtime) {
 		se->custom_slice = 1;
 		se->slice = clamp_t(u64, attr->sched_runtime,
