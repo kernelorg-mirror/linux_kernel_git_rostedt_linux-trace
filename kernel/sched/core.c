@@ -1473,6 +1473,7 @@ static void nohz_csd_func(void *info)
 
 DEFINE_SCHED_GOV_OP(nohz_balance_enter_idle);
 DEFINE_SCHED_GOV_OP(nohz_run_idle_balance);
+DEFINE_SCHED_GOV_OP(nohz_balance_exit_idle);
 
 /*
  * Called by the tick code when the CPU enters idle with the tick stopped,
@@ -8956,7 +8957,7 @@ int sched_cpu_deactivate(unsigned int cpu)
 	 * load balancing when not active
 	 */
 	scoped_guard (rcu)
-		nohz_balance_exit_idle(rq);
+		sched_gov_nohz_balance_exit_idle(rq);
 
 	set_cpu_active(cpu, false);
 

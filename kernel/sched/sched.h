@@ -122,6 +122,7 @@ struct cpuidle_state;
 # define sched_gov_default_balance_trigger		sched_balance_trigger
 # define sched_gov_default_nohz_balance_enter_idle	nohz_balance_enter_idle_fair
 # define sched_gov_default_nohz_run_idle_balance	nohz_run_idle_balance
+# define sched_gov_default_nohz_balance_exit_idle	nohz_balance_exit_idle
 # define sched_gov_default_task_bw_constrained		cfs_task_bw_constrained
 # define sched_gov_default_core_prio_less		cfs_prio_less
 # define sched_gov_default_core_task_picked		task_vruntime_update
@@ -3896,6 +3897,7 @@ extern void nohz_run_idle_balance(int cpu);
 
 DECLARE_SCHED_GOV_OP(nohz_balance_enter_idle);
 DECLARE_SCHED_GOV_OP(nohz_run_idle_balance);
+DECLARE_SCHED_GOV_OP(nohz_balance_exit_idle);
 
 static __always_inline void sched_gov_nohz_balance_enter_idle(int cpu)
 {
@@ -3906,8 +3908,25 @@ static __always_inline void sched_gov_nohz_run_idle_balance(int cpu)
 {
 	sched_gov_call(nohz_run_idle_balance, cpu);
 }
+
+/*
+ * sched_gov_nohz_balance_exit_idle - @rq's CPU is going offline; take it out
+ * of idle load balancing.
+ *
+ * Called on that CPU from sched_cpu_deactivate(), in the CPU's hotplug
+ * thread, which is preemptible. CPU hotplug is write-locked by the task
+ * driving it, which also keeps a governor switch out, but lockdep cannot see
+ * that from the hotplug thread, so disable preemption, as for every op but
+ * the fork-time ones.
+ */
+static inline void sched_gov_nohz_balance_exit_idle(struct rq *rq)
+{
+	guard(preempt)();
+	sched_gov_call(nohz_balance_exit_idle, rq);
+}
 #else
 static inline void sched_gov_nohz_run_idle_balance(int cpu) { }
+static inline void sched_gov_nohz_balance_exit_idle(struct rq *rq) { }
 #endif
 
 #include "stats.h"
