@@ -3031,8 +3031,8 @@ extern void sched_balance_trigger(struct rq *rq);
 # define sched_gov_default_nohz_balance_enter_idle	nohz_balance_enter_idle_fair
 # define sched_gov_default_nohz_run_idle_balance	nohz_run_idle_balance
 # define sched_gov_default_task_bw_constrained		cfs_task_bw_constrained
-# define sched_gov_default_prio_less			cfs_prio_less
-# define sched_gov_default_task_vruntime_update	task_vruntime_update
+# define sched_gov_default_core_prio_less		cfs_prio_less
+# define sched_gov_default_core_task_picked		task_vruntime_update
 #endif
 
 #ifdef CONFIG_SCHED_GOVERNORS
@@ -3090,22 +3090,58 @@ static __always_inline bool sched_gov_task_bw_constrained(struct task_struct *p)
 #endif
 
 #ifdef CONFIG_SCHED_CORE
-DECLARE_SCHED_GOV_OP(prio_less);
-DECLARE_SCHED_GOV_OP(task_vruntime_update);
+DECLARE_SCHED_GOV_OP(core_prio_less);
+DECLARE_SCHED_GOV_OP(core_task_picked);
 
-/* Core scheduling: compare two governor tasks on the same core */
+/*
+ * Core scheduling ops. The rq lock held at each call is the lock shared by
+ * all SMT siblings of the core, so tasks and rqs of other siblings are
+ * covered by it too. Neither op can carry a lock annotation: core_prio_less
+ * has no rq argument and is reached through the rb_add() comparator, and
+ * core_task_picked is called for sibling rqs under the picking CPU's lock.
+ * The wrappers check the lock at run time instead, with lockdep only.
+ *
+ * The core's ordering of rq->core_tree, its rq->core_pick and the governor's
+ * forced-idle baselines all derive from these ops; a governor switch has to
+ * invalidate or rebuild them.
+ */
+
+/*
+ * sched_gov_core_prio_less - does @a rank below @b?
+ *
+ * Only called when both @a and @b are the governor's tasks, not served by
+ * the deadline server. They may be on different siblings of the core. Called
+ * when a cookied task is inserted into rq->core_tree, with @in_fi the core's
+ * current forced-idle state, and from the core-wide pick, with @in_fi the
+ * forced-idle state before this pick. With @in_fi set, compare against the
+ * baseline that core_task_picked recorded. The governor may update its
+ * per-core forced-idle state here.
+ */
 static __always_inline bool
-sched_gov_prio_less(const struct task_struct *a, const struct task_struct *b,
-		    bool in_fi)
+sched_gov_core_prio_less(const struct task_struct *a,
+			 const struct task_struct *b, bool in_fi)
 {
-	return sched_gov_call(prio_less, a, b, in_fi);
+	if (IS_ENABLED(CONFIG_LOCKDEP))
+		lockdep_assert_rq_held(task_rq(a));
+	return sched_gov_call(core_prio_less, a, b, in_fi);
 }
 
-/* Core scheduling: @p was picked for @rq, with the core forced idle or not */
+/*
+ * sched_gov_core_task_picked - the core-wide pick chose @p for @rq
+ *
+ * @p may be of any class (RT, deadline, ext, or the idle task of a forced
+ * idle sibling); the governor must ignore tasks that are not its own.
+ * @in_fi is the core's forced-idle state after this pick. Called for each
+ * sibling's pick, and for an unconstrained pick of an uncookied task on the
+ * local rq. The governor records here the baseline that core_prio_less
+ * compares against while the core is forced idle.
+ */
 static __always_inline void
-sched_gov_task_vruntime_update(struct rq *rq, struct task_struct *p, bool in_fi)
+sched_gov_core_task_picked(struct rq *rq, struct task_struct *p, bool in_fi)
 {
-	sched_gov_call(task_vruntime_update, rq, p, in_fi);
+	if (IS_ENABLED(CONFIG_LOCKDEP))
+		lockdep_assert_rq_held(rq);
+	sched_gov_call(core_task_picked, rq, p, in_fi);
 }
 #endif
 
