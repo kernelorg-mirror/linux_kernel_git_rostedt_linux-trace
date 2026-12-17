@@ -14559,7 +14559,7 @@ static void set_cpu_sd_state_idle(int cpu)
  * This routine will record that the CPU is going idle with tick stopped.
  * This info will be used in performing idle load balancing in the future.
  */
-void nohz_balance_enter_idle(int cpu)
+void nohz_balance_enter_idle_fair(int cpu)
 {
 	struct rq *rq = cpu_rq(cpu);
 
