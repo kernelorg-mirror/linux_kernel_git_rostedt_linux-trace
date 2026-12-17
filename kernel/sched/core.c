@@ -224,6 +224,9 @@ static inline int __task_prio(const struct task_struct *p,
  * ge(a,b) := !l(a,b)
  */
 
+DEFINE_SCHED_GOV_OP(prio_less);
+DEFINE_SCHED_GOV_OP(task_vruntime_update);
+
 /*
  * real prio, less is less
  *
@@ -259,7 +262,7 @@ static inline bool __prio_less(const struct task_struct *a,
 	}
 
 	if (pa == MAX_RT_PRIO + MAX_NICE)	/* fair */
-		return cfs_prio_less(a, b, in_fi);
+		return sched_gov_prio_less(a, b, in_fi);
 
 #ifdef CONFIG_SCHED_CLASS_EXT
 	if (pa == MAX_RT_PRIO + MAX_NICE + 1)	/* ext */
@@ -6445,8 +6448,6 @@ static inline struct task_struct *pick_task(struct rq *rq, struct rq_flags *rf)
 	BUG(); /* The idle class should always have a runnable task. */
 }
 
-extern void task_vruntime_update(struct rq *rq, struct task_struct *p, bool in_fi);
-
 static void queue_core_balance(struct rq *rq);
 
 static struct task_struct *
@@ -6556,7 +6557,7 @@ restart:
 			 * unconstrained picks as well.
 			 */
 			WARN_ON_ONCE(fi_before);
-			task_vruntime_update(rq, next, false);
+			sched_gov_task_vruntime_update(rq, next, false);
 			goto out_set_next;
 		}
 	}
@@ -6682,7 +6683,8 @@ restart:
 		 *  1            1       0
 		 */
 		if (!(fi_before && rq->core->core_forceidle_count))
-			task_vruntime_update(rq_i, rq_i->core_pick, !!rq->core->core_forceidle_count);
+			sched_gov_task_vruntime_update(rq_i, rq_i->core_pick,
+						       !!rq->core->core_forceidle_count);
 
 		rq_i->core_pick->core_occupation = occ;
 
