@@ -3007,6 +3007,7 @@ static inline bool sched_fair_runnable(struct rq *rq)
 extern struct task_struct *pick_task_fair(struct rq *rq, struct rq_flags *rf)
 	__must_hold(__rq_lockp(rq));
 extern struct task_struct *pick_task_idle(struct rq *rq, struct rq_flags *rf);
+extern void sched_balance_trigger(struct rq *rq);
 
 /*
  * The governor (the class implementing SCHED_{NORMAL,BATCH,IDLE}) is
@@ -3025,7 +3026,11 @@ extern struct task_struct *pick_task_idle(struct rq *rq, struct rq_flags *rf);
  * CONFIG_SCHED_GOVERNORS, so that a wrong caller is caught early.
  */
 #ifdef CONFIG_SCHED_GOV_DEFAULT_EEVDF
-# define sched_gov_default_pick_task	pick_task_fair
+# define sched_gov_default_pick_task			pick_task_fair
+# define sched_gov_default_balance_trigger		sched_balance_trigger
+# define sched_gov_default_nohz_balance_enter_idle	nohz_balance_enter_idle_fair
+# define sched_gov_default_nohz_run_idle_balance	nohz_run_idle_balance
+# define sched_gov_default_task_bw_constrained		cfs_task_bw_constrained
 #endif
 
 #ifdef CONFIG_SCHED_GOVERNORS
@@ -3060,14 +3065,34 @@ sched_gov_pick_task(struct rq *rq, struct rq_flags *rf)
 	return sched_gov_call(pick_task, rq, rf);
 }
 
+DECLARE_SCHED_GOV_OP(balance_trigger);
+
+static __always_inline void sched_gov_balance_trigger(struct rq *rq)
+{
+	sched_gov_call(balance_trigger, rq);
+}
+
+/* Only sched_can_stop_tick() asks, and only with NO_HZ_FULL */
+#if defined(CONFIG_NO_HZ_FULL) && defined(CONFIG_CGROUP_SCHED)
+DECLARE_SCHED_GOV_OP(task_bw_constrained);
+
+static __always_inline bool sched_gov_task_bw_constrained(struct task_struct *p)
+{
+	return sched_gov_call(task_bw_constrained, p);
+}
+#else
+static __always_inline bool sched_gov_task_bw_constrained(struct task_struct *p)
+{
+	return false;
+}
+#endif
+
 #define SCA_CHECK		0x01
 #define SCA_MIGRATE_DISABLE	0x02
 #define SCA_MIGRATE_ENABLE	0x04
 #define SCA_USER		0x08
 
 extern void update_group_capacity(struct sched_domain *sd, int cpu);
-
-extern void sched_balance_trigger(struct rq *rq);
 
 extern int __set_cpus_allowed_ptr(struct task_struct *p, struct affinity_context *ctx);
 extern void set_cpus_allowed_common(struct task_struct *p, struct affinity_context *ctx);
@@ -3660,9 +3685,23 @@ static inline void nohz_balance_exit_idle(struct rq *rq) { }
 #endif /* !CONFIG_NO_HZ_COMMON */
 
 #ifdef CONFIG_NO_HZ_COMMON
+extern void nohz_balance_enter_idle_fair(int cpu);
 extern void nohz_run_idle_balance(int cpu);
+
+DECLARE_SCHED_GOV_OP(nohz_balance_enter_idle);
+DECLARE_SCHED_GOV_OP(nohz_run_idle_balance);
+
+static __always_inline void sched_gov_nohz_balance_enter_idle(int cpu)
+{
+	sched_gov_call(nohz_balance_enter_idle, cpu);
+}
+
+static __always_inline void sched_gov_nohz_run_idle_balance(int cpu)
+{
+	sched_gov_call(nohz_run_idle_balance, cpu);
+}
 #else
-static inline void nohz_run_idle_balance(int cpu) { }
+static inline void sched_gov_nohz_run_idle_balance(int cpu) { }
 #endif
 
 #include "stats.h"

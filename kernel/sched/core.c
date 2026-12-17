@@ -1468,9 +1468,25 @@ static void nohz_csd_func(void *info)
 	}
 }
 
+DEFINE_SCHED_GOV_OP(nohz_balance_enter_idle);
+DEFINE_SCHED_GOV_OP(nohz_run_idle_balance);
+
+/*
+ * Called by the tick code when the CPU enters idle with the tick stopped,
+ * so that the governor can account it for idle load balancing.
+ */
+void nohz_balance_enter_idle(int cpu)
+{
+	sched_gov_nohz_balance_enter_idle(cpu);
+}
+
 #endif /* CONFIG_NO_HZ_COMMON */
 
 #ifdef CONFIG_NO_HZ_FULL
+#ifdef CONFIG_CGROUP_SCHED
+DEFINE_SCHED_GOV_OP(task_bw_constrained);
+#endif
+
 static inline bool __need_bw_check(struct rq *rq, struct task_struct *p)
 {
 	if (rq->nr_running != 1)
@@ -1531,7 +1547,7 @@ bool sched_can_stop_tick(struct rq *rq)
 	 * E.g. going from 2->1 without going through pick_next_task().
 	 */
 	if (__need_bw_check(rq, rq->curr)) {
-		if (cfs_task_bw_constrained(rq->curr))
+		if (sched_gov_task_bw_constrained(rq->curr))
 			return false;
 	}
 
@@ -5960,6 +5976,8 @@ static int __init setup_resched_latency_warn_ms(char *str)
 }
 __setup("resched_latency_warn_ms=", setup_resched_latency_warn_ms);
 
+DEFINE_SCHED_GOV_OP(balance_trigger);
+
 /*
  * This function gets called by the timer code, with HZ frequency.
  * We call it with interrupts disabled.
@@ -6014,7 +6032,7 @@ void sched_tick(void)
 
 	if (!scx_switched_all()) {
 		rq->idle_balance = idle_cpu(cpu);
-		sched_balance_trigger(rq);
+		sched_gov_balance_trigger(rq);
 	}
 }
 
