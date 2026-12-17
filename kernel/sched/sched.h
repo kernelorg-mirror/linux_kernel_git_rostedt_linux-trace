@@ -113,9 +113,11 @@ struct cpuidle_state;
  * sched_gov_call() checks that under lockdep, with or without
  * CONFIG_SCHED_GOVERNORS, so that a wrong caller is caught early.
  *
- * The exception is the fork-time ops, called preemptible on a new task
- * through sched_gov_call_fork(): a switch is kept out of them by the count
- * of forks in progress instead.
+ * There are two exceptions. The fork-time ops are called preemptible on a
+ * new task through sched_gov_call_fork(): a switch is kept out of them by
+ * the count of forks in progress instead. The debug output ops are called
+ * from any context through sched_gov_call_debug(), which disables
+ * preemption itself when there can be a switch.
  */
 #ifdef CONFIG_SCHED_GOV_DEFAULT_EEVDF
 # define sched_gov_default_pick_task			pick_task_fair
@@ -133,6 +135,10 @@ struct cpuidle_state;
 # define sched_gov_default_init_task			init_fair_task
 # define sched_gov_default_init_task_fork		init_fair_task_fork
 # define sched_gov_default_init_task_new		init_fair_task_new
+# define sched_gov_default_print_sysctl		print_fair_sysctl
+# define sched_gov_default_print_cpu			print_cfs_stats
+# define sched_gov_default_print_task_header		print_fair_task_header
+# define sched_gov_default_print_task			print_fair_task
 # define sched_gov_default_cpu_util			cpu_util_cfs
 # define sched_gov_default_cpu_util_boost		cpu_util_cfs_boost
 #endif
@@ -180,6 +186,24 @@ extern unsigned int sched_gov_forks_in_progress(void);
 			    !scheduler_running);			\
 	__sched_gov_op(op)(__VA_ARGS__);				\
 })
+
+/*
+ * The debug output ops are called from any context: preemptible from the
+ * debugfs "debug" file, and through show_state_filter() for the sysrq dump,
+ * from process, IRQ or NMI context. With CONFIG_SCHED_GOVERNORS, disable
+ * preemption around just the call, which is what keeps a switch out; a
+ * switch in the middle of a dump only mixes two governors' output. Without
+ * it there is no switch, and the call is left alone.
+ */
+#ifdef CONFIG_SCHED_GOVERNORS
+# define sched_gov_call_debug(op, ...)					\
+({									\
+	guard(preempt)();						\
+	__sched_gov_op(op)(__VA_ARGS__);				\
+})
+#else
+# define sched_gov_call_debug(op, ...)	__sched_gov_op(op)(__VA_ARGS__)
+#endif
 
 /* task_struct::on_rq states: */
 #define TASK_ON_RQ_QUEUED	1
@@ -3845,6 +3869,50 @@ extern struct sched_entity *__pick_last_entity(struct cfs_rq *cfs_rq);
 extern bool sched_debug_verbose;
 
 extern void print_cfs_stats(struct seq_file *m, int cpu);
+extern void print_fair_sysctl(struct seq_file *m);
+extern void print_fair_task_header(struct seq_file *m);
+extern void print_fair_task(struct seq_file *m, struct task_struct *p);
+
+DECLARE_SCHED_GOV_OP(print_sysctl);
+DECLARE_SCHED_GOV_OP(print_cpu);
+DECLARE_SCHED_GOV_OP(print_task_header);
+DECLARE_SCHED_GOV_OP(print_task);
+
+/*
+ * The governor's debug output, in /sys/kernel/debug/sched/debug and the
+ * sysrq-t dump: its tunables in the header's "sysctl_sched" section
+ * (print_sysctl), its per-CPU runqueue section (print_cpu), and its columns
+ * in the runnable task list (print_task_header, and print_task for every
+ * task on the CPU, whatever its class). @m is NULL for the sysrq dump, where
+ * the output goes to the console; use SEQ_printf(). The ops must not sleep:
+ * they can be called with preemption disabled, and from IRQ or NMI context
+ * through the sysrq dump, but must not count on preemption being disabled
+ * either. print_task runs under rcu_read_lock(), without the task's rq
+ * lock. The task list columns
+ * don't end the line, and print_task's must match print_task_header's width.
+ * The "-----" line under the header is still sized for fair's columns.
+ */
+static __always_inline void sched_gov_print_sysctl(struct seq_file *m)
+{
+	sched_gov_call_debug(print_sysctl, m);
+}
+
+static __always_inline void sched_gov_print_cpu(struct seq_file *m, int cpu)
+{
+	sched_gov_call_debug(print_cpu, m, cpu);
+}
+
+static __always_inline void sched_gov_print_task_header(struct seq_file *m)
+{
+	sched_gov_call_debug(print_task_header, m);
+}
+
+static __always_inline void sched_gov_print_task(struct seq_file *m,
+						 struct task_struct *p)
+{
+	sched_gov_call_debug(print_task, m, p);
+}
+
 extern void print_rt_stats(struct seq_file *m, int cpu);
 extern void print_dl_stats(struct seq_file *m, int cpu);
 extern void print_cfs_rq(struct seq_file *m, int cpu, struct cfs_rq *cfs_rq);
