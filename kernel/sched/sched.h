@@ -3031,6 +3031,8 @@ extern void sched_balance_trigger(struct rq *rq);
 # define sched_gov_default_nohz_balance_enter_idle	nohz_balance_enter_idle_fair
 # define sched_gov_default_nohz_run_idle_balance	nohz_run_idle_balance
 # define sched_gov_default_task_bw_constrained		cfs_task_bw_constrained
+# define sched_gov_default_prio_less			cfs_prio_less
+# define sched_gov_default_task_vruntime_update	task_vruntime_update
 #endif
 
 #ifdef CONFIG_SCHED_GOVERNORS
@@ -3084,6 +3086,26 @@ static __always_inline bool sched_gov_task_bw_constrained(struct task_struct *p)
 static __always_inline bool sched_gov_task_bw_constrained(struct task_struct *p)
 {
 	return false;
+}
+#endif
+
+#ifdef CONFIG_SCHED_CORE
+DECLARE_SCHED_GOV_OP(prio_less);
+DECLARE_SCHED_GOV_OP(task_vruntime_update);
+
+/* Core scheduling: compare two governor tasks on the same core */
+static __always_inline bool
+sched_gov_prio_less(const struct task_struct *a, const struct task_struct *b,
+		    bool in_fi)
+{
+	return sched_gov_call(prio_less, a, b, in_fi);
+}
+
+/* Core scheduling: @p was picked for @rq, with the core forced idle or not */
+static __always_inline void
+sched_gov_task_vruntime_update(struct rq *rq, struct task_struct *p, bool in_fi)
+{
+	sched_gov_call(task_vruntime_update, rq, p, in_fi);
 }
 #endif
 
