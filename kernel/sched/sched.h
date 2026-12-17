@@ -112,6 +112,10 @@ struct cpuidle_state;
  * op, so governor ops must be called with preemption disabled.
  * sched_gov_call() checks that under lockdep, with or without
  * CONFIG_SCHED_GOVERNORS, so that a wrong caller is caught early.
+ *
+ * The exception is the fork-time ops, called preemptible on a new task
+ * through sched_gov_call_fork(): a switch is kept out of them by the count
+ * of forks in progress instead.
  */
 #ifdef CONFIG_SCHED_GOV_DEFAULT_EEVDF
 # define sched_gov_default_pick_task			pick_task_fair
@@ -125,6 +129,8 @@ struct cpuidle_state;
 # define sched_gov_default_update_idle_core		__update_idle_core
 # define sched_gov_default_setparam			__setparam_fair
 # define sched_gov_default_task_slice			task_slice_fair
+# define sched_gov_default_init_task			init_fair_task
+# define sched_gov_default_init_task_fork		init_fair_task_fork
 # define sched_gov_default_init_task_new		init_fair_task_new
 # define sched_gov_default_cpu_util			cpu_util_cfs
 # define sched_gov_default_cpu_util_boost		cpu_util_cfs_boost
@@ -154,6 +160,23 @@ extern unsigned int sched_gov_forks_in_progress(void);
 #define sched_gov_call(op, ...)						\
 ({									\
 	lockdep_assert_preemption_disabled();				\
+	__sched_gov_op(op)(__VA_ARGS__);				\
+})
+
+/*
+ * The fork-time ops run with preemption enabled, on a child @p that nothing
+ * else can see yet. A governor switch is kept out of them by the count of
+ * forks in progress (see sched_gov_fork_begin()), from sched_fork() to
+ * sched_post_fork() or sched_cancel_fork(). That count cannot be checked
+ * per task, so check what is necessary for it: @p is TASK_NEW, which it is
+ * from sched_fork() until wake_up_new_task(), or @p is the boot task, set up
+ * by sched_init() before the scheduler runs. Only call these ops from
+ * within that window.
+ */
+#define sched_gov_call_fork(p, op, ...)					\
+({									\
+	lockdep_assert_once(READ_ONCE((p)->__state) == TASK_NEW ||	\
+			    !scheduler_running);			\
 	__sched_gov_op(op)(__VA_ARGS__);				\
 })
 
@@ -3340,6 +3363,39 @@ extern u64 to_ratio(u64 period, u64 runtime);
 
 extern void init_fair_task_fork(struct task_struct *p);
 extern void init_fair_task_new(struct task_struct *p);
+
+DECLARE_SCHED_GOV_OP(init_task);
+DECLARE_SCHED_GOV_OP(init_task_fork);
+
+/*
+ * sched_gov_init_task - reset the governor's per-task state of new task @p
+ *
+ * Called from __sched_fork() for every new task, whatever class it ends up
+ * in, before its policy and priority are final; and from sched_init() for
+ * the boot task. Preemptible. Only initialize state, never touch a runqueue,
+ * and leave alone the runtime accounting in p->se, which core resets.
+ */
+static __always_inline void sched_gov_init_task(struct task_struct *p)
+{
+	sched_gov_call_fork(p, init_task, p);
+}
+
+/*
+ * sched_gov_init_task_fork - fork-time setup that depends on @p's parameters
+ *
+ * Called from sched_fork() for every new task once its policy and priority
+ * are final, after any SCHED_RESET_ON_FORK reset. Preemptible.
+ *
+ * Derive everything from the core's fields (p->static_prio, p->req_slice,
+ * ...), never from governor state that dup_task_struct() copied from the
+ * parent: that copy is made before the fork is counted, so a governor
+ * switch may have happened since, and the parent's state may be another
+ * governor's or stale.
+ */
+static __always_inline void sched_gov_init_task_fork(struct task_struct *p)
+{
+	sched_gov_call_fork(p, init_task_fork, p);
+}
 
 DECLARE_SCHED_GOV_OP(init_task_new);
 

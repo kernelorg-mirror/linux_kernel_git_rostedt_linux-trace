@@ -4794,6 +4794,9 @@ int wake_up_state(struct task_struct *p, unsigned int state)
 	return try_to_wake_up(p, state, 0);
 }
 
+DEFINE_SCHED_GOV_OP(init_task);
+DEFINE_SCHED_GOV_OP(init_task_fork);
+
 #ifdef CONFIG_SCHED_GOVERNORS
 /*
  * Forks between sched_fork() and sched_post_fork() or sched_cancel_fork().
@@ -4857,7 +4860,7 @@ static void __sched_fork(u64 clone_flags, struct task_struct *p)
 	p->se.sum_exec_runtime		= 0;
 	p->se.nr_migrations		= 0;
 
-	init_fair_task(p);
+	sched_gov_init_task(p);
 
 	WARN_ON_ONCE(p->is_blocked);
 
@@ -5083,13 +5086,15 @@ int sched_fork(u64 clone_flags, struct task_struct *p)
 	/* Ended by sched_post_fork() or sched_cancel_fork() */
 	sched_gov_fork_begin();
 
-	__sched_fork(clone_flags, p);
 	/*
 	 * We mark the process as NEW here. This guarantees that
 	 * nobody will actually run it, and a signal or other external
 	 * event cannot wake it up and insert it on the runqueue either.
+	 * Do it before __sched_fork(), whose governor op checks for it.
 	 */
 	p->__state = TASK_NEW;
+
+	__sched_fork(clone_flags, p);
 
 	/*
 	 * Make sure we do not leak PI boosting priority to the child.
@@ -5138,7 +5143,7 @@ int sched_fork(u64 clone_flags, struct task_struct *p)
 		p->sched_class = &fair_sched_class;
 	}
 
-	init_fair_task_fork(p);
+	sched_gov_init_task_fork(p);
 
 
 #ifdef CONFIG_SCHED_INFO
