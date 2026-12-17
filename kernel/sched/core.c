@@ -217,15 +217,15 @@ static inline int __task_prio(const struct task_struct *p,
 	return MAX_RT_PRIO + MAX_NICE; /* 119, squash fair */
 }
 
+DEFINE_SCHED_GOV_OP(core_prio_less);
+DEFINE_SCHED_GOV_OP(core_task_picked);
+
 /*
  * l(a,b)
  * le(a,b) := !l(b,a)
  * g(a,b)  := l(b,a)
  * ge(a,b) := !l(a,b)
  */
-
-DEFINE_SCHED_GOV_OP(prio_less);
-DEFINE_SCHED_GOV_OP(task_vruntime_update);
 
 /*
  * real prio, less is less
@@ -262,7 +262,7 @@ static inline bool __prio_less(const struct task_struct *a,
 	}
 
 	if (pa == MAX_RT_PRIO + MAX_NICE)	/* fair */
-		return sched_gov_prio_less(a, b, in_fi);
+		return sched_gov_core_prio_less(a, b, in_fi);
 
 #ifdef CONFIG_SCHED_CLASS_EXT
 	if (pa == MAX_RT_PRIO + MAX_NICE + 1)	/* ext */
@@ -6553,11 +6553,11 @@ restart:
 			rq->core_pick = NULL;
 			rq->core_dl_server = NULL;
 			/*
-			 * For robustness, update the min_vruntime_fi for
-			 * unconstrained picks as well.
+			 * For robustness, let the governor refresh its
+			 * forced-idle baseline for unconstrained picks too.
 			 */
 			WARN_ON_ONCE(fi_before);
-			sched_gov_task_vruntime_update(rq, next, false);
+			sched_gov_core_task_picked(rq, next, false);
 			goto out_set_next;
 		}
 	}
@@ -6683,8 +6683,8 @@ restart:
 		 *  1            1       0
 		 */
 		if (!(fi_before && rq->core->core_forceidle_count))
-			sched_gov_task_vruntime_update(rq_i, rq_i->core_pick,
-						       !!rq->core->core_forceidle_count);
+			sched_gov_core_task_picked(rq_i, rq_i->core_pick,
+						   !!rq->core->core_forceidle_count);
 
 		rq_i->core_pick->core_occupation = occ;
 
