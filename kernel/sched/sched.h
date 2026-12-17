@@ -666,8 +666,7 @@ extern int sched_group_set_shares_locked(struct task_group *tg, unsigned long sh
 
 extern int sched_group_set_idle(struct task_group *tg, long idle);
 
-extern void set_task_rq_fair(struct sched_entity *se,
-			     struct cfs_rq *prev, struct cfs_rq *next);
+extern void set_task_rq_fair(struct task_struct *p, unsigned int cpu);
 #else /* !CONFIG_FAIR_GROUP_SCHED: */
 static inline int sched_group_set_shares(struct task_group *tg, unsigned long shares) { return 0; }
 static inline int sched_group_set_shares_locked(struct task_group *tg, unsigned long shares)
@@ -2506,15 +2505,12 @@ static inline struct sched_entity *cfs_rq_se(struct cfs_rq *cfs_rq)
 /* Change a task's cfs_rq and parent entity if it moves across CPUs/groups */
 static inline void set_task_rq(struct task_struct *p, unsigned int cpu)
 {
-#if defined(CONFIG_FAIR_GROUP_SCHED) || defined(CONFIG_RT_GROUP_SCHED)
+#ifdef CONFIG_RT_GROUP_SCHED
 	struct task_group *tg = task_group(p);
 #endif
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
-	set_task_rq_fair(&p->se, p->se.cfs_rq, tg_cfs_rq(tg, cpu));
-	p->se.cfs_rq = tg_cfs_rq(tg, cpu);
-	p->se.parent = tg_se(tg, cpu);
-	p->se.depth = p->se.parent ? p->se.parent->depth + 1 : 0;
+	set_task_rq_fair(p, cpu);
 #endif
 
 #ifdef CONFIG_RT_GROUP_SCHED

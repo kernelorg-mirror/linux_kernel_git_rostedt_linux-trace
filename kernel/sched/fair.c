@@ -5444,12 +5444,12 @@ static void __maybe_unused clear_tg_offline_cfs_rqs(struct rq *rq)
 }
 
 /*
- * Called within set_task_rq() right before setting a task's CPU. The
- * caller only guarantees p->pi_lock is held; no other assumptions,
- * including the state of rq->lock, should be made.
+ * Called within set_task_rq_fair(), before the entity is attached to @next.
+ * The caller holds either p->pi_lock or the task's rq lock, not necessarily
+ * both; no other assumptions should be made.
  */
-void set_task_rq_fair(struct sched_entity *se,
-		      struct cfs_rq *prev, struct cfs_rq *next)
+static void set_task_rq_load_avg(struct sched_entity *se,
+				 struct cfs_rq *prev, struct cfs_rq *next)
 {
 	u64 p_last_update_time;
 	u64 n_last_update_time;
@@ -5472,6 +5472,25 @@ void set_task_rq_fair(struct sched_entity *se,
 
 	__update_load_avg_blocked_se(p_last_update_time, se);
 	se->avg.last_update_time = n_last_update_time;
+}
+
+/*
+ * Called by set_task_rq() when @p moves to @cpu (before task_cpu(p) is
+ * updated) or changes task group (@cpu == task_cpu(p)): attach @p's entity
+ * to its group's cfs_rq on @cpu. Called for tasks of every class, so that a
+ * task that later becomes fair already sits in the right place in the
+ * hierarchy.
+ */
+void set_task_rq_fair(struct task_struct *p, unsigned int cpu)
+{
+	struct task_group *tg = task_group(p);
+	struct sched_entity *se = &p->se;
+	struct cfs_rq *cfs_rq = tg_cfs_rq(tg, cpu);
+
+	set_task_rq_load_avg(se, se->cfs_rq, cfs_rq);
+	se->cfs_rq = cfs_rq;
+	se->parent = tg_se(tg, cpu);
+	se->depth = se->parent ? se->parent->depth + 1 : 0;
 }
 
 /*
