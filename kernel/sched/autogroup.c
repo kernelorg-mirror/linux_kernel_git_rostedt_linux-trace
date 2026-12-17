@@ -50,6 +50,9 @@ static inline void autogroup_destroy(struct kref *kref)
 {
 	struct autogroup *ag = container_of(kref, struct autogroup, kref);
 
+	/* Its group is in the way of a switch again until sched_free_group() */
+	sched_gov_autogroup_dying();
+
 #ifdef CONFIG_RT_GROUP_SCHED
 	/* We've redirected RT tasks to the root task group... */
 	ag->tg->rt_se = NULL;
@@ -92,9 +95,12 @@ static inline struct autogroup *autogroup_create(void)
 	if (!ag)
 		goto out_fail;
 
+	/* Keep a governor switch out until the group is live and counted */
+	sched_gov_tg_read_lock();
+
 	tg = sched_create_group(&root_task_group);
 	if (IS_ERR(tg))
-		goto out_free;
+		goto out_unlock;
 
 	kref_init(&ag->kref);
 	init_rwsem(&ag->lock);
@@ -115,9 +121,12 @@ static inline struct autogroup *autogroup_create(void)
 	tg->autogroup = ag;
 
 	sched_online_group(tg, &root_task_group);
+	sched_gov_autogroup_live();
+	sched_gov_tg_read_unlock();
 	return ag;
 
-out_free:
+out_unlock:
+	sched_gov_tg_read_unlock();
 	kfree(ag);
 out_fail:
 	if (printk_ratelimit()) {
@@ -257,11 +266,14 @@ int proc_sched_autogroup_set_nice(struct task_struct *p, int nice)
 	idx = array_index_nospec(nice + 20, 40);
 	shares = scale_load(sched_prio_to_weight[idx]);
 
+	/* A governor switch rebuilds the group from ag->nice; keep it out */
+	sched_gov_tg_read_lock();
 	down_write(&ag->lock);
 	err = sched_group_set_shares(ag->tg, shares);
 	if (!err)
 		ag->nice = nice;
 	up_write(&ag->lock);
+	sched_gov_tg_read_unlock();
 
 	autogroup_kref_put(ag);
 

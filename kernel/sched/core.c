@@ -4798,6 +4798,12 @@ int wake_up_state(struct task_struct *p, unsigned int state)
 DEFINE_SCHED_GOV_OP(init_task);
 DEFINE_SCHED_GOV_OP(init_task_fork);
 
+#if defined(CONFIG_SCHED_GOVERNORS) && defined(CONFIG_FAIR_GROUP_SCHED)
+/* See sched.h */
+atomic_t sched_gov_tgs;
+DECLARE_RWSEM(sched_gov_tg_rwsem);
+#endif
+
 #ifdef CONFIG_SCHED_GOVERNORS
 /*
  * Forks between sched_fork() and sched_post_fork() or sched_cancel_fork().
@@ -9565,6 +9571,7 @@ static void sched_free_group(struct task_group *tg)
 	free_rt_sched_group(tg);
 	autogroup_free(tg);
 	kmem_cache_free(task_group_cache, tg);
+	sched_gov_tg_freed();
 }
 
 static void sched_free_group_rcu(struct rcu_head *rcu)
@@ -9591,6 +9598,9 @@ struct task_group *sched_create_group(struct task_group *parent)
 	tg = kmem_cache_alloc(task_group_cache, GFP_KERNEL | __GFP_ZERO);
 	if (!tg)
 		return ERR_PTR(-ENOMEM);
+
+	/* Until the end of sched_free_group(), also on the error path below */
+	sched_gov_tg_created();
 
 	if (!alloc_fair_sched_group(tg, parent))
 		goto err;
