@@ -5162,6 +5162,8 @@ u64 to_ratio(u64 period, u64 runtime)
 	return div64_u64(runtime << BW_SHIFT, period);
 }
 
+DEFINE_SCHED_GOV_OP(init_task_new);
+
 /*
  * wake_up_new_task - wake up a newly created task for the first time.
  *
@@ -5192,7 +5194,7 @@ void wake_up_new_task(struct task_struct *p)
 		en_flags |= ENQUEUE_RQ_SELECTED;
 	rq = __task_rq_lock(p, &rf);
 	update_rq_clock(rq);
-	init_fair_task_new(p);
+	sched_gov_init_task_new(p);
 
 	activate_task(rq, p, en_flags);
 	trace_sched_wakeup_new(p);

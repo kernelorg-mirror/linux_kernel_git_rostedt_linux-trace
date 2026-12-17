@@ -238,6 +238,9 @@ DEFINE_CLASS(find_get_task, struct task_struct *, if (_T) put_task_struct(_T),
  */
 #define SETPARAM_POLICY	-1
 
+DEFINE_SCHED_GOV_OP(setparam);
+DEFINE_SCHED_GOV_OP(task_slice);
+
 static void __setscheduler_params(struct task_struct *p,
 		const struct sched_attr *attr)
 {
@@ -253,7 +256,7 @@ static void __setscheduler_params(struct task_struct *p,
 	} else if (fair_policy(policy)) {
 		p->static_prio = NICE_TO_PRIO(attr->sched_nice);
 		p->req_slice = attr->sched_runtime;
-		__setparam_fair(p, attr);
+		sched_gov_setparam(p, attr);
 	}
 
 	/* rt-policy tasks do not have a timerslack */
