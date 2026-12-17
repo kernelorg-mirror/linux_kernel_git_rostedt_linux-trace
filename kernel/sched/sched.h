@@ -123,6 +123,9 @@ struct cpuidle_state;
 # define sched_gov_default_core_task_picked		task_vruntime_update
 # define sched_gov_default_set_task_rq			set_task_rq_fair
 # define sched_gov_default_update_idle_core		__update_idle_core
+# define sched_gov_default_setparam			__setparam_fair
+# define sched_gov_default_task_slice			task_slice_fair
+# define sched_gov_default_init_task_new		init_fair_task_new
 #endif
 
 #ifdef CONFIG_SCHED_GOVERNORS
@@ -259,9 +262,41 @@ static inline int fair_policy(int policy)
 }
 
 /*
- * The slice a non-RT, non-deadline task currently runs with: the one it asked
- * for with sched_setattr(), as the class limits it, or the default. This is
- * what sched_getattr() reports as sched_runtime.
+ * Without CONFIG_SCHED_GOVERNORS fair's slice stays an inline load. With it,
+ * task_slice_fair() is a function in fair.c, so that the static call has a
+ * single target that can be traced like every other op.
+ */
+#ifdef CONFIG_SCHED_GOVERNORS
+extern u64 task_slice_fair(struct task_struct *p);
+#else
+static inline u64 task_slice_fair(struct task_struct *p)
+{
+	return p->se.slice;
+}
+#endif
+
+DECLARE_SCHED_GOV_OP(task_slice);
+
+/*
+ * sched_gov_task_slice - the slice @p runs with, in ns
+ *
+ * Called for tasks of any class and policy, with preemption disabled but
+ * possibly no scheduler lock held: debug output reads it under RCU only.
+ * For a task without a custom slice, return the default it runs with;
+ * sched_getattr() reports it, and the no-change test of sched_setattr()
+ * compares against it. The result is passed back to setparam as a request
+ * (sched_setscheduler() and SCHED_FLAG_KEEP_PARAMS keep the slice), so
+ * setparam given task_slice(p) must leave task_slice(p) unchanged.
+ */
+static __always_inline u64 sched_gov_task_slice(struct task_struct *p)
+{
+	return sched_gov_call(task_slice, p);
+}
+
+/*
+ * The slice a task currently runs with: the one it asked for with
+ * sched_setattr(), as the governor limits it, or the default. This is what
+ * sched_getattr() reports as sched_runtime.
  *
  * Some callers are preemptible, so read it with preemption disabled: the
  * governor providing the slice is switched with stop_machine(), which only
@@ -270,7 +305,7 @@ static inline int fair_policy(int policy)
 static inline u64 task_slice(struct task_struct *p)
 {
 	guard(preempt)();
-	return p->se.slice;
+	return sched_gov_task_slice(p);
 }
 
 static inline int rt_policy(int policy)
@@ -3300,6 +3335,20 @@ extern u64 to_ratio(u64 period, u64 runtime);
 extern void init_fair_task_fork(struct task_struct *p, bool reset_on_fork);
 extern void init_fair_task_new(struct task_struct *p);
 
+DECLARE_SCHED_GOV_OP(init_task_new);
+
+/*
+ * sched_gov_init_task_new - @p, a new task, is about to be enqueued for
+ * the first time
+ *
+ * Called from wake_up_new_task() for tasks of every class, with p->pi_lock
+ * and the rq lock of the CPU it was placed on held, before activate_task().
+ */
+static __always_inline void sched_gov_init_task_new(struct task_struct *p)
+{
+	sched_gov_call(init_task_new, p);
+}
+
 #ifdef CONFIG_NO_HZ_FULL
 extern bool sched_can_stop_tick(struct rq *rq);
 extern int __init sched_tick_offload_init(void);
@@ -4128,6 +4177,33 @@ unsigned long scale_irq_capacity(unsigned long util, unsigned long irq, unsigned
 extern void __setparam_fair(struct task_struct *p, const struct sched_attr *attr);
 extern void __resetparam_fair(struct task_struct *p);
 extern void __setweight_fair(struct task_struct *p);
+
+DECLARE_SCHED_GOV_OP(setparam);
+
+/*
+ * sched_gov_setparam - apply the parameters in @attr to @p
+ *
+ * Called from __sched_setscheduler() (sched_setattr(), sched_setscheduler(),
+ * sched_setparam() and their in-kernel variants) whenever it sets a
+ * fair_policy(), SCHED_EXT included, also when only the nice value or the
+ * slice changes. task_rq_lock() is held and @p is dequeued. p->policy,
+ * p->static_prio and p->req_slice are already set from @attr; p->normal_prio,
+ * p->prio and p->sched_class are not yet, and @p may not end up in the
+ * governor's class (PI boosting, sched_ext). The load weight is not set
+ * here: sched_reweight_task() follows.
+ *
+ * Not called with SCHED_FLAG_KEEP_PARAMS, by set_user_nice(), at fork or at
+ * boot.
+ *
+ * @attr->sched_runtime is the requested slice in ns, 0 for the default; the
+ * governor may clamp it, and reports the result through task_slice. Like
+ * __setparam_dl(), the op is given @attr rather than reading task fields.
+ */
+static __always_inline void sched_gov_setparam(struct task_struct *p,
+					       const struct sched_attr *attr)
+{
+	sched_gov_call(setparam, p, attr);
+}
 
 #if defined(CONFIG_ENERGY_MODEL) && defined(CONFIG_CPU_FREQ_GOV_SCHEDUTIL)
 

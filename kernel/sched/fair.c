@@ -6390,6 +6390,13 @@ void __resetparam_fair(struct task_struct *p)
 	se->slice = sysctl_sched_base_slice;
 }
 
+#ifdef CONFIG_SCHED_GOVERNORS
+u64 task_slice_fair(struct task_struct *p)
+{
+	return p->se.slice;
+}
+#endif
+
 void __setparam_fair(struct task_struct *p, const struct sched_attr *attr)
 {
 	struct sched_entity *se = &p->se;
