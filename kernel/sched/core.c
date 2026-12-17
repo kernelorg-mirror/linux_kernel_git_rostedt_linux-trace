@@ -4794,6 +4794,48 @@ int wake_up_state(struct task_struct *p, unsigned int state)
 	return try_to_wake_up(p, state, 0);
 }
 
+#ifdef CONFIG_SCHED_GOVERNORS
+/*
+ * Forks between sched_fork() and sched_post_fork() or sched_cancel_fork().
+ * The governor's fork-time ops run with preemption enabled, so a fork can be
+ * stopped in the middle of one, and a child set up by one governor must not
+ * be finished by another. Instead of a lock that forks would take, a
+ * governor switch checks this count while every CPU is stopped, backs out
+ * if it is not zero, and tries again later. A fork may start the count on
+ * one CPU and end it on another, so a single CPU's count drifts without
+ * bound and wraps; only the sum, modulo 2^32, means anything.
+ */
+static DEFINE_PER_CPU(unsigned int, sched_gov_forks);
+
+static inline void sched_gov_fork_begin(void)
+{
+	this_cpu_inc(sched_gov_forks);
+}
+
+static inline void sched_gov_fork_end(void)
+{
+	this_cpu_dec(sched_gov_forks);
+}
+
+/*
+ * The number of forks in progress. Exact only while every CPU is stopped
+ * in stop_machine(); otherwise just a hint.
+ */
+unsigned int sched_gov_forks_in_progress(void)
+{
+	unsigned int nr = 0;
+	int cpu;
+
+	for_each_possible_cpu(cpu)
+		nr += per_cpu(sched_gov_forks, cpu);
+
+	return nr;
+}
+#else
+static inline void sched_gov_fork_begin(void) { }
+static inline void sched_gov_fork_end(void) { }
+#endif
+
 /*
  * Perform scheduler related setup for a newly forked process p.
  * p is forked by current.
@@ -5038,6 +5080,9 @@ int sched_fork(u64 clone_flags, struct task_struct *p)
 {
 	bool reset_on_fork = p->sched_reset_on_fork;
 
+	/* Ended by sched_post_fork() or sched_cancel_fork() */
+	sched_gov_fork_begin();
+
 	__sched_fork(clone_flags, p);
 	/*
 	 * We mark the process as NEW here. This guarantees that
@@ -5075,8 +5120,11 @@ int sched_fork(u64 clone_flags, struct task_struct *p)
 		p->sched_reset_on_fork = 0;
 	}
 
-	if (dl_prio(p->prio))
+	if (dl_prio(p->prio)) {
+		/* copy_process() does not call sched_cancel_fork() for this */
+		sched_gov_fork_end();
 		return -EAGAIN;
+	}
 
 	scx_pre_fork(p);
 
@@ -5138,6 +5186,7 @@ int sched_cgroup_fork(struct task_struct *p, struct kernel_clone_args *kargs)
 void sched_cancel_fork(struct task_struct *p)
 {
 	scx_cancel_fork(p);
+	sched_gov_fork_end();
 }
 
 static void sched_mm_cid_fork(struct task_struct *t);
@@ -5147,6 +5196,7 @@ void sched_post_fork(struct task_struct *p)
 	sched_mm_cid_fork(p);
 	uclamp_post_fork(p);
 	scx_post_fork(p);
+	sched_gov_fork_end();
 }
 
 u64 to_ratio(u64 period, u64 runtime)

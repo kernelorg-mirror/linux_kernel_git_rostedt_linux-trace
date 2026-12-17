@@ -147,6 +147,10 @@ struct cpuidle_state;
 # define __sched_gov_op(op)		(__sched_gov_##op())
 #endif
 
+#ifdef CONFIG_SCHED_GOVERNORS
+extern unsigned int sched_gov_forks_in_progress(void);
+#endif
+
 #define sched_gov_call(op, ...)						\
 ({									\
 	lockdep_assert_preemption_disabled();				\
