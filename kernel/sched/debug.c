@@ -968,6 +968,11 @@ static void task_group_path(struct task_group *tg, char *path, int plen)
 }
 #endif
 
+DEFINE_SCHED_GOV_OP(print_sysctl);
+DEFINE_SCHED_GOV_OP(print_cpu);
+DEFINE_SCHED_GOV_OP(print_task_header);
+DEFINE_SCHED_GOV_OP(print_task);
+
 /*
  * The fair class' columns of the runnable task list, and their header.
  * print_fair_task() is called for every task on the CPU, whatever its class,
@@ -975,12 +980,12 @@ static void task_group_path(struct task_group *tg, char *path, int plen)
  * (sysrq), in which case the output goes to the console with pr_cont().
  * Neither helper ends the line, and the columns must match the header's width.
  */
-static void print_fair_task_header(struct seq_file *m)
+void print_fair_task_header(struct seq_file *m)
 {
 	SEQ_printf(m, "     weight       vruntime   eligible    deadline             slice");
 }
 
-static void print_fair_task(struct seq_file *m, struct task_struct *p)
+void print_fair_task(struct seq_file *m, struct task_struct *p)
 {
 	SEQ_printf(m, " %10ld %9lld.%06ld   %c   %9lld.%06ld %c %9lld.%06ld",
 		   p->se.h_load.weight,
@@ -1000,7 +1005,7 @@ print_task(struct seq_file *m, struct rq *rq, struct task_struct *p)
 		SEQ_printf(m, " %c", task_state_to_char(p));
 
 	SEQ_printf(m, " %15s %5d", p->comm, task_pid_nr(p));
-	print_fair_task(m, p);
+	sched_gov_print_task(m, p);
 	SEQ_printf(m, " %9lld.%06ld %9lld   %5d ",
 		   SPLIT_NS(p->se.sum_exec_runtime),
 		   (long long)(p->nvcsw + p->nivcsw),
@@ -1028,7 +1033,7 @@ static void print_rq(struct seq_file *m, struct rq *rq, int rq_cpu)
 	SEQ_printf(m, "\n");
 	SEQ_printf(m, "runnable tasks:\n");
 	SEQ_printf(m, " S            task   PID");
-	print_fair_task_header(m);
+	sched_gov_print_task_header(m);
 	SEQ_printf(m, "          sum-exec      switches  "
 		   "prio         wait-time        sum-sleep       sum-block"
 #ifdef CONFIG_NUMA_BALANCING
@@ -1251,7 +1256,7 @@ do {									\
 	}
 #undef P
 
-	print_cfs_stats(m, cpu);
+	sched_gov_print_cpu(m, cpu);
 	print_rt_stats(m, cpu);
 	print_dl_stats(m, cpu);
 
@@ -1266,7 +1271,7 @@ static const char *sched_tunable_scaling_names[] = {
 };
 
 /* The fair class' tunables, in the "sysctl_sched" section of the header. */
-static void print_fair_sysctl(struct seq_file *m)
+void print_fair_sysctl(struct seq_file *m)
 {
 	SEQ_printf(m, "  .%-40s: %lld.%06ld\n", "sysctl_sched_base_slice",
 		   SPLIT_NS(sysctl_sched_base_slice));
@@ -1313,7 +1318,7 @@ static void sched_debug_header(struct seq_file *m)
 	P(sysctl_sched_features);
 #undef P
 
-	print_fair_sysctl(m);
+	sched_gov_print_sysctl(m);
 	SEQ_printf(m, "\n");
 }
 
