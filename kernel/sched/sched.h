@@ -164,6 +164,87 @@ struct cpuidle_state;
 extern unsigned int sched_gov_forks_in_progress(void);
 #endif
 
+#if defined(CONFIG_SCHED_GOVERNORS) && defined(CONFIG_FAIR_GROUP_SCHED)
+/*
+ * Task groups and governor switches. A group's per-CPU state belongs to the
+ * governor that allocated it, and its ops (alloc, online, set shares, ...,
+ * unregister, free) run preemptible or from RCU callbacks, so a switch can
+ * neither carry a group across nor preempt one of its ops. A switch refuses
+ * to run while any cgroup task group exists, alive or dying, and rebuilds
+ * live autogroups for the new governor instead. So:
+ *
+ *  - sched_gov_tgs counts the task groups in the way of a switch. Every
+ *    group but the root adds one from sched_create_group() to the end of
+ *    sched_free_group(), except while it is a live autogroup: from
+ *    autogroup_create() bringing it live to autogroup_destroy() starting
+ *    its teardown. A dying group stays counted until its last RCU callback
+ *    has run. One counter, so one read gives an exact answer.
+ *  - sched_gov_tg_rwsem is held for reading while an autogroup is created
+ *    and while its nice value is set, and for writing by a switch, so that
+ *    no op on a live autogroup runs during a switch.
+ *
+ * A "live" autogroup may already have dropped its last reference, with
+ * autogroup_destroy() about to run; the switch rebuilds it all the same,
+ * and its unregister and free then run under the new governor. So the
+ * switch must not take references to the autogroups it rebuilds.
+ *
+ * With the rwsem write-held, a dying autogroup still counts until its
+ * unregister and then its free have run, two call_rcu() stages; the switch
+ * waits for them with rcu_barrier() twice, and checks the count with every
+ * CPU stopped. If it is still not zero, a cgroup task group exists (or an
+ * autogroup started dying in the meantime): the switch fails with -EBUSY.
+ */
+extern atomic_t sched_gov_tgs;
+extern struct rw_semaphore sched_gov_tg_rwsem;
+
+static inline void sched_gov_tg_created(void)
+{
+	atomic_inc(&sched_gov_tgs);
+}
+
+static inline void sched_gov_tg_freed(void)
+{
+	atomic_dec(&sched_gov_tgs);
+}
+
+static inline void sched_gov_autogroup_live(void)
+{
+	atomic_dec(&sched_gov_tgs);
+}
+
+static inline void sched_gov_autogroup_dying(void)
+{
+	atomic_inc(&sched_gov_tgs);
+}
+
+static inline void sched_gov_tg_read_lock(void)
+{
+	down_read(&sched_gov_tg_rwsem);
+}
+
+static inline void sched_gov_tg_read_unlock(void)
+{
+	up_read(&sched_gov_tg_rwsem);
+}
+
+/*
+ * The task groups in the way of a switch: anything but live autogroups.
+ * Exact with sched_gov_tg_rwsem held for writing and every CPU stopped;
+ * otherwise just a hint.
+ */
+static inline int sched_gov_tgs_in_the_way(void)
+{
+	return atomic_read(&sched_gov_tgs);
+}
+#else
+static inline void sched_gov_tg_created(void) { }
+static inline void sched_gov_tg_freed(void) { }
+static inline void sched_gov_autogroup_live(void) { }
+static inline void sched_gov_autogroup_dying(void) { }
+static inline void sched_gov_tg_read_lock(void) { }
+static inline void sched_gov_tg_read_unlock(void) { }
+#endif
+
 #define sched_gov_call(op, ...)						\
 ({									\
 	lockdep_assert_preemption_disabled();				\
