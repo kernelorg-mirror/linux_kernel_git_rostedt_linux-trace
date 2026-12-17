@@ -3531,6 +3531,10 @@ void relax_compatible_cpus_allowed_ptr(struct task_struct *p)
 	WARN_ON_ONCE(ret);
 }
 
+#ifdef CONFIG_FAIR_GROUP_SCHED
+DEFINE_SCHED_GOV_OP(set_task_rq);
+#endif
+
 #ifdef CONFIG_SMP
 
 void set_task_cpu(struct task_struct *p, unsigned int new_cpu)
@@ -6356,6 +6360,7 @@ static void prev_balance(struct rq *rq, struct rq_flags *rf)
 }
 
 DEFINE_SCHED_GOV_OP(pick_task);
+DEFINE_SCHED_GOV_OP(update_idle_core);
 
 /*
  * Pick up the highest-prio task:

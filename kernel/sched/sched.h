@@ -121,6 +121,8 @@ struct cpuidle_state;
 # define sched_gov_default_task_bw_constrained		cfs_task_bw_constrained
 # define sched_gov_default_core_prio_less		cfs_prio_less
 # define sched_gov_default_core_task_picked		task_vruntime_update
+# define sched_gov_default_set_task_rq			set_task_rq_fair
+# define sched_gov_default_update_idle_core		__update_idle_core
 #endif
 
 #ifdef CONFIG_SCHED_GOVERNORS
@@ -1853,10 +1855,23 @@ do {						\
 
 extern void __update_idle_core(struct rq *rq);
 
+DECLARE_SCHED_GOV_OP(update_idle_core);
+
+/*
+ * sched_gov_update_idle_core - @rq's CPU is about to run its idle task
+ *
+ * Called with the rq lock held, only when SMT is active, so the governor can
+ * note whether the whole core is now idle for its wakeup placement.
+ */
+static __always_inline void sched_gov_update_idle_core(struct rq *rq)
+{
+	sched_gov_call(update_idle_core, rq);
+}
+
 static inline void update_idle_core(struct rq *rq)
 {
 	if (sched_smt_active())
-		__update_idle_core(rq);
+		sched_gov_update_idle_core(rq);
 }
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
@@ -2502,7 +2517,33 @@ static inline struct sched_entity *cfs_rq_se(struct cfs_rq *cfs_rq)
 }
 #endif
 
-/* Change a task's cfs_rq and parent entity if it moves across CPUs/groups */
+#ifdef CONFIG_FAIR_GROUP_SCHED
+DECLARE_SCHED_GOV_OP(set_task_rq);
+
+/*
+ * sched_gov_set_task_rq - @p moves to @cpu or to another task group
+ *
+ * Called when @p moves to @cpu (before task_cpu(p) is updated) or changes
+ * task group (@cpu == task_cpu(p)), for tasks of every class, with
+ * p->pi_lock or the task's rq lock held. The governor updates its per-task
+ * group hierarchy links, so that @p is in the right place if it is or
+ * becomes the governor's task.
+ *
+ * Because every governor keeps these links for every task, a governor
+ * switch must call the incoming governor's set_task_rq(p, task_cpu(p)) for
+ * every task before any of them can become its own: only the outgoing
+ * governor kept its links current. The op exists only with
+ * CONFIG_FAIR_GROUP_SCHED, which for now is the switch for group
+ * scheduling of every governor.
+ */
+static __always_inline void sched_gov_set_task_rq(struct task_struct *p,
+						  unsigned int cpu)
+{
+	sched_gov_call(set_task_rq, p, cpu);
+}
+#endif
+
+/* Change a task's group links if it moves across CPUs/groups */
 static inline void set_task_rq(struct task_struct *p, unsigned int cpu)
 {
 #ifdef CONFIG_RT_GROUP_SCHED
@@ -2510,7 +2551,7 @@ static inline void set_task_rq(struct task_struct *p, unsigned int cpu)
 #endif
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
-	set_task_rq_fair(p, cpu);
+	sched_gov_set_task_rq(p, cpu);
 #endif
 
 #ifdef CONFIG_RT_GROUP_SCHED
