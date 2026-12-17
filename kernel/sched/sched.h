@@ -3338,7 +3338,7 @@ extern void init_fair_task(struct task_struct *p);
 
 extern u64 to_ratio(u64 period, u64 runtime);
 
-extern void init_fair_task_fork(struct task_struct *p, bool reset_on_fork);
+extern void init_fair_task_fork(struct task_struct *p);
 extern void init_fair_task_new(struct task_struct *p);
 
 DECLARE_SCHED_GOV_OP(init_task_new);

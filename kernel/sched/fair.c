@@ -6378,9 +6378,9 @@ void __setweight_fair(struct task_struct *p)
 }
 
 /*
- * Drop any custom slice and go back to the default. Used when
- * sched_setattr()/sched_setscheduler() supply no runtime, and when
- * sched_reset_on_fork asks for a task's parameters to be reset at fork.
+ * Drop any custom slice and go back to the default. Used whenever no runtime
+ * is requested: by sched_setattr()/sched_setscheduler(), at fork through
+ * __setslice_fair(), and by sched_init() for init_task.
  */
 void __resetparam_fair(struct task_struct *p)
 {
@@ -6397,18 +6397,24 @@ u64 task_slice_fair(struct task_struct *p)
 }
 #endif
 
-void __setparam_fair(struct task_struct *p, const struct sched_attr *attr)
+/* Set the slice requested by @runtime in ns, 0 for the default. */
+static void __setslice_fair(struct task_struct *p, u64 runtime)
 {
 	struct sched_entity *se = &p->se;
 
-	if (attr->sched_runtime) {
+	if (runtime) {
 		se->custom_slice = 1;
-		se->slice = clamp_t(u64, attr->sched_runtime,
-				      NSEC_PER_MSEC/10,   /* HZ=1000 * 10 */
-				      NSEC_PER_MSEC*100); /* HZ=100  / 10 */
+		se->slice = clamp_t(u64, runtime,
+				    NSEC_PER_MSEC/10,   /* HZ=1000 * 10 */
+				    NSEC_PER_MSEC*100); /* HZ=100  / 10 */
 	} else {
 		__resetparam_fair(p);
 	}
+}
+
+void __setparam_fair(struct task_struct *p, const struct sched_attr *attr)
+{
+	__setslice_fair(p, attr->sched_runtime);
 }
 
 static void
@@ -15397,19 +15403,17 @@ void init_fair_task(struct task_struct *p)
  * Fork-time setup that depends on the child's scheduling parameters.
  *
  * Called from sched_fork() once the child's policy and priority are final,
- * i.e. after any sched_reset_on_fork reset, which @reset_on_fork reports; such
- * a reset also drops any custom slice here. Like init_fair_task() this runs
+ * i.e. after any sched_reset_on_fork reset. Like init_fair_task() this runs
  * for every task, whatever class it ends up in.
+ *
+ * Everything is derived from the core's fields, p->req_slice and
+ * p->static_prio, never from the p->se that dup_task_struct() copied from
+ * the parent: that copy can be stale, as other classes do not keep it, and
+ * a sched_reset_on_fork reset only resets the core's fields.
  */
-void init_fair_task_fork(struct task_struct *p, bool reset_on_fork)
+void init_fair_task_fork(struct task_struct *p)
 {
-	if (reset_on_fork)
-		__resetparam_fair(p);
-
-	/*
-	 * The weight copied from the parent can be stale: other classes do
-	 * not keep se.load, and a reset may have changed the nice value.
-	 */
+	__setslice_fair(p, p->req_slice);
 	__setweight_fair(p);
 
 	/* The initial load_avg is derived from se->load.weight. */

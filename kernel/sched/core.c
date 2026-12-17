@@ -5138,7 +5138,7 @@ int sched_fork(u64 clone_flags, struct task_struct *p)
 		p->sched_class = &fair_sched_class;
 	}
 
-	init_fair_task_fork(p, reset_on_fork);
+	init_fair_task_fork(p);
 
 
 #ifdef CONFIG_SCHED_INFO
