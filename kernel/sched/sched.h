@@ -126,6 +126,8 @@ struct cpuidle_state;
 # define sched_gov_default_setparam			__setparam_fair
 # define sched_gov_default_task_slice			task_slice_fair
 # define sched_gov_default_init_task_new		init_fair_task_new
+# define sched_gov_default_cpu_util			cpu_util_cfs
+# define sched_gov_default_cpu_util_boost		cpu_util_cfs_boost
 #endif
 
 #ifdef CONFIG_SCHED_GOVERNORS
@@ -4006,6 +4008,51 @@ static inline unsigned long cpu_util_dl(struct rq *rq)
 extern unsigned long cpu_util_cfs(int cpu);
 extern unsigned long cpu_util_cfs_boost(int cpu);
 
+DECLARE_SCHED_GOV_OP(cpu_util);
+DECLARE_SCHED_GOV_OP(cpu_util_boost);
+
+/*
+ * sched_gov_cpu_util - utilization of the governor's tasks on @cpu
+ *
+ * In capacity units, at most arch_scale_cpu_capacity(@cpu), and summable with
+ * cpu_util_rt(), cpu_util_dl() and cpu_util_irq(), which effective_cpu_util()
+ * adds to it. Like cpu_util_rt() and cpu_util_dl(), accrue it against
+ * rq_clock_pelt(), so that it is frequency and CPU invariant with IRQ and
+ * steal time excluded (effective_cpu_util() adds the IRQ time itself), and
+ * decay it with the PELT half-life.
+ *
+ * The value must decay toward 0 while @cpu is idle, including with the tick
+ * stopped, and the governor has to arrange that itself (fair does it from
+ * its NOHZ idle balancing); otherwise schedutil keeps a shared policy at a
+ * high frequency for an idle CPU. Keep returning the governor's own signal
+ * when it has no tasks, for example when sched_ext has taken all of them:
+ * sched_cpu_util() and uclamp_rq_is_capped() still ask.
+ *
+ * Called with preemption disabled, for @cpu or for another CPU: thermal and
+ * powercap through sched_cpu_util(), and schedutil for the other CPUs of a
+ * shared policy while holding this CPU's rq lock and sg_policy->update_lock.
+ * So read @cpu's state locklessly (READ_ONCE()) and never take an rq lock or
+ * block. @cpu may be any possible CPU, including one going offline.
+ */
+static __always_inline unsigned long sched_gov_cpu_util(int cpu)
+{
+	return sched_gov_call(cpu_util, cpu);
+}
+
+/*
+ * sched_gov_cpu_util_boost - sched_gov_cpu_util(), raised for frequency
+ * selection when the governor's tasks contend for @cpu (EEVDF uses the
+ * larger of runnable and utilization; in both ops it also does not report
+ * less than the estimated utilization of the enqueued tasks). At least
+ * sched_gov_cpu_util(@cpu) and at most arch_scale_cpu_capacity(@cpu).
+ * Called only from schedutil's update hook, for this CPU or another CPU of
+ * a shared policy, with the same rules.
+ */
+static __always_inline unsigned long sched_gov_cpu_util_boost(int cpu)
+{
+	return sched_gov_call(cpu_util_boost, cpu);
+}
+
 static inline unsigned long cpu_util_rt(struct rq *rq)
 {
 	return READ_ONCE(rq->avg_rt.util_avg);
@@ -4066,7 +4113,7 @@ static inline bool uclamp_rq_is_capped(struct rq *rq)
 	if (!uclamp_is_used())
 		return false;
 
-	rq_util = cpu_util_cfs(cpu_of(rq)) + cpu_util_rt(rq);
+	rq_util = sched_gov_cpu_util(cpu_of(rq)) + cpu_util_rt(rq);
 	max_util = READ_ONCE(rq->uclamp[UCLAMP_MAX].value);
 
 	return max_util != SCHED_CAPACITY_SCALE && rq_util >= max_util;

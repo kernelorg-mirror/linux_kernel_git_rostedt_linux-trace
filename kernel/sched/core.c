@@ -2310,16 +2310,19 @@ unsigned long effective_cpu_util(int cpu, unsigned long util_cfs,
 	return min(scale, util);
 }
 
+DEFINE_SCHED_GOV_OP(cpu_util);
+DEFINE_SCHED_GOV_OP(cpu_util_boost);
+
 /*
  * Called from preemptible thermal and powercap code. The governor providing
- * cpu_util_cfs() is switched with stop_machine(), which only waits for
+ * the utilization is switched with stop_machine(), which only waits for
  * non-preemptible sections, so compute the utilization with preemption
  * disabled.
  */
 unsigned long sched_cpu_util(int cpu)
 {
 	guard(preempt)();
-	return effective_cpu_util(cpu, cpu_util_cfs(cpu), NULL, NULL);
+	return effective_cpu_util(cpu, sched_gov_cpu_util(cpu), NULL, NULL);
 }
 
 bool sched_task_on_rq(struct task_struct *p)
