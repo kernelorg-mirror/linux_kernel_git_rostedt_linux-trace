@@ -291,7 +291,8 @@ void proc_sched_autogroup_show_task(struct task_struct *p, struct seq_file *m)
 {
 	struct autogroup *ag = autogroup_task_get(p);
 
-	if (!task_group_is_autogroup(ag->tg))
+	/* Not ag->tg, which a governor switch replaces and frees */
+	if (ag == &autogroup_default)
 		goto out;
 
 	down_read(&ag->lock);
@@ -310,3 +311,209 @@ int autogroup_path(struct task_group *tg, char *buf, int buflen)
 
 	return snprintf(buf, buflen, "%s-%ld", "/autogroup", tg->autogroup->id);
 }
+
+#ifdef CONFIG_SCHED_GOVERNORS
+/*
+ * A governor switch rebuilds each live autogroup's task group for the new
+ * governor, as a group's per-CPU state belongs to the governor that
+ * allocated it (see sched_gov_tgs). It does so under sched_gov_mutex, with
+ * sched_gov_tg_rwsem held for writing, so no autogroup is created, and no
+ * autogroup's nice value changes, in the meantime:
+ *
+ * autogroup_switch_prepare()	before the CPUs are stopped: take a
+ *				reference on each live autogroup, and build
+ *				and online its new group, as autogroup_create()
+ *				does, but not linked yet.
+ * autogroup_switch_ready()	every CPU stopped: are the groups on the
+ *				task_groups list the ones prepared?
+ * autogroup_switch_graft()	every CPU stopped, the new governor active:
+ *				link each new group in the old one's place.
+ * autogroup_switch_task()	every CPU stopped, a task's rq locked: move
+ *				the task to the new group of its autogroup.
+ * autogroup_switch_finish()	after: tear the old groups down if the switch
+ *				was made, as autogroup_destroy() does, or else
+ *				the new ones, and drop the references. Each
+ *				group is torn down by its own governor.
+ *
+ * A new group is onlined before the stop, by a governor not active yet, so
+ * that the CPUs stay stopped no longer than needed: it is empty, and not
+ * linked anywhere until the graft.
+ *
+ * The old groups' teardown is synchronous, so that the next switch cannot
+ * find them half torn down.
+ */
+struct autogroup_switch {
+	struct task_group	*old;
+	struct task_group	*new;
+	struct autogroup	*ag;
+};
+
+static struct autogroup_switch *autogroup_sw;
+static int autogroup_sw_nr;
+
+static int autogroup_switch_cmp(const void *a, const void *b)
+{
+	const struct autogroup_switch *x = a, *y = b;
+
+	if (x->old == y->old)
+		return 0;
+	return x->old < y->old ? -1 : 1;
+}
+
+static struct autogroup_switch *autogroup_switch_find(struct task_group *tg)
+{
+	struct autogroup_switch key = { .old = tg };
+
+	return bsearch(&key, autogroup_sw, autogroup_sw_nr, sizeof(key),
+		       autogroup_switch_cmp);
+}
+
+int autogroup_switch_prepare(const struct sched_governor *gov)
+{
+	struct task_group *tg;
+	int nr = 0;
+
+	lockdep_assert_held_write(&sched_gov_tg_rwsem);
+
+	scoped_guard (rcu) {
+		list_for_each_entry_rcu(tg, &task_groups, list)
+			nr += task_group_is_autogroup(tg);
+	}
+	if (!nr)
+		return 0;
+
+	autogroup_sw = kcalloc(nr, sizeof(*autogroup_sw), GFP_KERNEL);
+	if (!autogroup_sw)
+		return -ENOMEM;
+
+	/* None can be created now, but some may have started dying */
+	scoped_guard (rcu) {
+		list_for_each_entry_rcu(tg, &task_groups, list) {
+			if (autogroup_sw_nr == nr)
+				break;
+			if (!task_group_is_autogroup(tg) ||
+			    !kref_get_unless_zero(&tg->autogroup->kref))
+				continue;
+			autogroup_sw[autogroup_sw_nr].old = tg;
+			autogroup_sw[autogroup_sw_nr].ag = tg->autogroup;
+			autogroup_sw_nr++;
+		}
+	}
+
+	for (int i = 0; i < autogroup_sw_nr; i++) {
+		struct autogroup_switch *sw = &autogroup_sw[i];
+		/* Set with sched_gov_tg_rwsem held for reading */
+		int nice = sw->ag->nice;
+
+		sw->new = sched_gov_create_group(gov);
+		if (!sw->new) {
+			autogroup_switch_finish(false);
+			return -ENOMEM;
+		}
+		/* Not on any list yet, but the ops may look at its parent */
+		sw->new->parent = &root_task_group;
+		INIT_LIST_HEAD(&sw->new->children);
+		autogroup_rt_redirect(sw->new);
+		sw->new->autogroup = sw->ag;
+		/* As proc_sched_autogroup_set_nice() did for the old group */
+		if (nice) {
+			unsigned long shares = scale_load(sched_prio_to_weight[nice + 20]);
+
+			guard(mutex)(&cpu_weight_mutex);
+			WARN_ON_ONCE(gov->ops.set_shares(sw->new, shares));
+		}
+		gov->ops.online_tg(sw->new);
+	}
+
+	sort(autogroup_sw, autogroup_sw_nr, sizeof(*autogroup_sw),
+	     autogroup_switch_cmp, NULL);
+	return 0;
+}
+
+/*
+ * Every group but the root on the list is a live autogroup: the caller has
+ * checked that sched_gov_tgs is zero.
+ */
+bool autogroup_switch_ready(void)
+{
+	struct task_group *tg;
+	int nr = 0;
+
+	/* A group halfway off the lists, see autogroup_switch_graft() */
+	if (sched_gov_tgs_unlinking_now())
+		return false;
+
+	list_for_each_entry(tg, &task_groups, list) {
+		if (tg == &root_task_group)
+			continue;
+		if (!autogroup_switch_find(tg))
+			return false;
+		nr++;
+	}
+	return nr == autogroup_sw_nr;
+}
+
+/*
+ * The lists are edited without task_group_lock, which is a sleeping lock
+ * on PREEMPT_RT, so its holder may be stopped halfway. Its holders are
+ * sched_online_group(), for groups being created, which are counted in
+ * sched_gov_tgs or, for autogroups, kept out by sched_gov_tg_rwsem, and
+ * sched_release_group(), counted in sched_gov_tgs_unlinking; the caller
+ * and autogroup_switch_ready() have checked both counts are zero. RCU
+ * readers walking the lists go on from an old group as from a group just
+ * released.
+ */
+void autogroup_switch_graft(void)
+{
+	for (int i = 0; i < autogroup_sw_nr; i++) {
+		struct autogroup_switch *sw = &autogroup_sw[i];
+
+		list_replace_rcu(&sw->old->list, &sw->new->list);
+		list_replace_rcu(&sw->old->siblings, &sw->new->siblings);
+		WRITE_ONCE(sw->ag->tg, sw->new);
+	}
+}
+
+void autogroup_switch_task(struct task_struct *p)
+{
+	struct autogroup_switch *sw;
+
+	if (!autogroup_sw_nr || !task_group_is_autogroup(p->sched_task_group))
+		return;
+
+	sw = autogroup_switch_find(p->sched_task_group);
+	if (sw)
+		p->sched_task_group = sw->new;
+}
+
+void autogroup_switch_finish(bool switched)
+{
+	int i;
+
+	if (switched) {
+		/* As sched_destroy_group(), and see sched_unregister_group() */
+		synchronize_rcu();
+		for (i = 0; i < autogroup_sw_nr; i++) {
+			autogroup_rt_unlink(autogroup_sw[i].old);
+			sched_gov_unregister_tg(autogroup_sw[i].old);
+		}
+		synchronize_rcu();
+		for (i = 0; i < autogroup_sw_nr; i++)
+			sched_gov_free_group(autogroup_sw[i].old);
+	} else {
+		/* Never linked, so nothing can be looking at them */
+		for (i = 0; i < autogroup_sw_nr && autogroup_sw[i].new; i++) {
+			autogroup_rt_unlink(autogroup_sw[i].new);
+			sched_gov_unregister_tg(autogroup_sw[i].new);
+			sched_gov_free_group(autogroup_sw[i].new);
+		}
+	}
+
+	for (i = 0; i < autogroup_sw_nr; i++)
+		autogroup_kref_put(autogroup_sw[i].ag);
+
+	kfree(autogroup_sw);
+	autogroup_sw = NULL;
+	autogroup_sw_nr = 0;
+}
+#endif /* CONFIG_SCHED_GOVERNORS */

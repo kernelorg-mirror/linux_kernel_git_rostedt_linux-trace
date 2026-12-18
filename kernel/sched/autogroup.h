@@ -43,6 +43,14 @@ autogroup_task_group(struct task_struct *p, struct task_group *tg)
 
 extern int autogroup_path(struct task_group *tg, char *buf, int buflen);
 
+#ifdef CONFIG_SCHED_GOVERNORS
+extern int autogroup_switch_prepare(const struct sched_governor *gov);
+extern bool autogroup_switch_ready(void);
+extern void autogroup_switch_graft(void);
+extern void autogroup_switch_task(struct task_struct *p);
+extern void autogroup_switch_finish(bool switched);
+#endif
+
 #else /* !CONFIG_SCHED_AUTOGROUP: */
 
 static inline void autogroup_init(struct task_struct *init_task) {  }
@@ -62,6 +70,18 @@ static inline int autogroup_path(struct task_group *tg, char *buf, int buflen)
 {
 	return 0;
 }
+
+#ifdef CONFIG_SCHED_GOVERNORS
+static inline int autogroup_switch_prepare(const struct sched_governor *gov)
+{
+	return 0;
+}
+
+static inline bool autogroup_switch_ready(void) { return true; }
+static inline void autogroup_switch_graft(void) { }
+static inline void autogroup_switch_task(struct task_struct *p) { }
+static inline void autogroup_switch_finish(bool switched) { }
+#endif
 
 #endif /* !CONFIG_SCHED_AUTOGROUP */
 
