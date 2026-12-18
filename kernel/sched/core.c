@@ -5140,15 +5140,7 @@ int sched_fork(u64 clone_flags, struct task_struct *p)
 
 	scx_pre_fork(p);
 
-	if (rt_prio(p->prio)) {
-		p->sched_class = &rt_sched_class;
-#ifdef CONFIG_SCHED_CLASS_EXT
-	} else if (task_should_scx(p->policy)) {
-		p->sched_class = &ext_sched_class;
-#endif
-	} else {
-		p->sched_class = &fair_sched_class;
-	}
+	p->sched_class = __setscheduler_class(p->policy, p->prio);
 
 	sched_gov_init_task_fork(p);
 

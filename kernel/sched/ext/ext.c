@@ -6566,8 +6566,8 @@ static const struct kset_uevent_ops scx_uevent_ops = {
 };
 
 /*
- * Used by sched_fork() and __setscheduler_class() to pick the matching
- * sched_class. dl/rt are already handled.
+ * Used by __setscheduler_class() to pick the matching sched_class. dl/rt
+ * are already handled.
  */
 bool task_should_scx(int policy)
 {
