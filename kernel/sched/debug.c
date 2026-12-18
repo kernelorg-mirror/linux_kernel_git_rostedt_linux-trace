@@ -764,6 +764,9 @@ static __init int sched_init_debug(void)
 #endif /* CONFIG_NUMA_BALANCING */
 
 	debugfs_fair_init(debugfs_sched);
+#ifdef CONFIG_SCHED_GOVERNORS
+	sched_gov_debugfs_init(debugfs_sched);
+#endif
 
 	debugfs_create_file("debug", 0444, debugfs_sched, NULL, &sched_debug_fops);
 
