@@ -1357,6 +1357,10 @@ struct desktop_rq {
 	u64			niffies;
 	u64			jiffy_niffies;
 	unsigned long		last_jiffy;
+	/* rq->clock at the last tick that ran a desktop task */
+	u64			last_tick;
+	/* Taken off the running task's slice when the tick tests it */
+	u64			dither;
 };
 #endif
 
