@@ -359,6 +359,21 @@ int update_rt_rq_load_avg(u64 now, struct rq *rq, int running)
 	return 0;
 }
 
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+/*
+ * The desktop governor, which keeps no per-task utilisation: as rt_rq.
+ */
+int update_gov_rq_load_avg(u64 now, struct rq *rq, int running)
+{
+	if (___update_load_sum(now, &rq->avg_gov, running, running, running)) {
+		___update_load_avg(&rq->avg_gov, 1);
+		return 1;
+	}
+
+	return 0;
+}
+#endif
+
 /*
  * dl_rq:
  *
@@ -485,6 +500,10 @@ bool update_other_load_avgs(struct rq *rq)
 	/* hw_pressure doesn't care about invariance */
 	return update_rt_rq_load_avg(now, rq, curr_class == &rt_sched_class) |
 		update_dl_rq_load_avg(now, rq, curr_class == &dl_sched_class) |
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+		update_gov_rq_load_avg(now, rq,
+				       curr_class == &desktop_sched_class) |
+#endif
 		update_hw_load_avg(rq_clock_task(rq), rq, hw_pressure) |
 		update_irq_load_avg(rq, 0);
 }

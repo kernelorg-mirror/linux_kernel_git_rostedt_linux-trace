@@ -18,6 +18,7 @@
  * Until it is a governor, no task is ever in this class.
  */
 #include "sched.h"
+#include "pelt.h"
 
 /*
  * The time slice every task gets, whatever its nice value, in ms. Tasks of
@@ -366,6 +367,8 @@ static void enqueue_task_desktop(struct rq *rq, struct task_struct *p, int flags
 	/* Before add_nr_running(): sched_can_stop_tick() reads it */
 	rq->nr_gov_queued++;
 	add_nr_running(rq, 1);
+
+	cpufreq_update_util(rq, p->in_iowait ? SCHED_CPUFREQ_IOWAIT : 0);
 }
 
 static bool dequeue_task_desktop(struct rq *rq, struct task_struct *p, int flags)
@@ -532,6 +535,7 @@ static void put_prev_task_desktop(struct rq *rq, struct task_struct *p,
 				  struct task_struct *next)
 {
 	update_curr_desktop(rq);
+	update_gov_rq_load_avg(rq_clock_pelt(rq), rq, 1);
 	WRITE_ONCE(rq->dt.curr_key, 0);
 	/* Not if dequeued with DEQUEUE_SAVE, to be enqueued again */
 	if (p->dt.on_rq) {
@@ -552,6 +556,8 @@ static void set_next_task_desktop(struct rq *rq, struct task_struct *p,
 		__dequeue_desktop(rq, p);
 	p->se.exec_start = rq_clock_task(rq);
 	WRITE_ONCE(rq->dt.curr_key, desktop_key(p));
+	/* Up to now this CPU ran something else */
+	update_gov_rq_load_avg(rq_clock_pelt(rq), rq, 0);
 
 	/*
 	 * The tick is the only thing that ends a slice. A task that starts
@@ -573,6 +579,8 @@ static void task_tick_desktop(struct rq *rq, struct task_struct *curr, int queue
 	update_curr_desktop(rq);
 	update_niffies(rq);
 	rq->dt.last_tick = rq_clock(rq);
+	update_gov_rq_load_avg(rq_clock_pelt(rq), rq, 1);
+	cpufreq_update_util(rq, 0);
 
 	if (curr->dt.time_slice - (s64)rq->dt.dither < (s64)DESKTOP_RESCHED_NS)
 		resched_curr(rq);
@@ -700,6 +708,50 @@ static unsigned int get_rr_interval_desktop(struct rq *rq, struct task_struct *p
 	return NS_TO_JIFFIES(desktop_task_slice(p));
 }
 
+/*
+ * The utilisation a CPU's frequency is chosen from: the time it spent
+ * running desktop tasks, kept per CPU like that of real-time tasks rather
+ * than per task as fair keeps it. It does not follow a task that moves.
+ */
+unsigned long cpu_util_desktop(int cpu)
+{
+	return min(READ_ONCE(cpu_rq(cpu)->avg_gov.util_avg),
+		   arch_scale_cpu_capacity(cpu));
+}
+
+/*
+ * The utilisation of an idle CPU is only updated when it runs again, yet
+ * schedutil takes the highest of a frequency domain's CPUs. Fair's NOHZ
+ * balancing decays the signals of idle CPUs; there is none here, so the
+ * tick, through the balance_trigger op, does it instead, every 32ms at
+ * most, for the CPUs whose lock it can take without waiting.
+ */
+static unsigned long desktop_next_decay = INITIAL_JIFFIES;
+
+void desktop_balance_trigger(struct rq *rq)
+{
+	unsigned long next = READ_ONCE(desktop_next_decay);
+	int cpu;
+
+	if (time_before(jiffies, next) ||
+	    cmpxchg(&desktop_next_decay, next,
+		    jiffies + msecs_to_jiffies(32)) != next)
+		return;
+
+	for_each_cpu(cpu, &desktop_idle_mask) {
+		struct rq *idle_rq = cpu_rq(cpu);
+		struct rq_flags rf;
+
+		if (idle_rq == rq || !raw_spin_rq_trylock(idle_rq))
+			continue;
+		rq_pin_lock(idle_rq, &rf);
+		update_rq_clock(idle_rq);
+		update_other_load_avgs(idle_rq);
+		rq_unpin_lock(idle_rq, &rf);
+		raw_spin_rq_unlock(idle_rq);
+	}
+}
+
 void __init init_desktop_rq(struct rq *rq)
 {
 	zalloc_cpumask_var_node(&per_cpu(desktop_select_mask, cpu_of(rq)),
@@ -710,6 +762,9 @@ void __init init_desktop_rq(struct rq *rq)
 }
 
 DEFINE_SCHED_CLASS(desktop) = {
+#ifdef CONFIG_UCLAMP_TASK
+	.uclamp_enabled		= 1,
+#endif
 	.enqueue_task		= enqueue_task_desktop,
 	.dequeue_task		= dequeue_task_desktop,
 	.yield_task		= yield_task_desktop,
