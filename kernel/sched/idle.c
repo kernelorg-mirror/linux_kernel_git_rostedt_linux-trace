@@ -487,6 +487,7 @@ static void update_curr_idle(struct rq *rq);
 static void put_prev_task_idle(struct rq *rq, struct task_struct *prev, struct task_struct *next)
 {
 	update_curr_idle(rq);
+	sched_gov_update_idle(rq, false);
 	scx_update_idle(rq, false, true);
 	update_rq_avg_idle(rq);
 }
@@ -497,6 +498,7 @@ static void set_next_task_idle(struct rq *rq, struct task_struct *next, enum snt
 		return;
 
 	update_idle_core(rq);
+	sched_gov_update_idle(rq, true);
 	scx_update_idle(rq, true, true);
 	schedstat_inc(rq->sched_goidle);
 	next->se.exec_start = rq_clock_task(rq);

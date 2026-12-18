@@ -16,6 +16,7 @@ SCHED_GOV_OP(pick_task, struct task_struct *,
 	     (struct rq *rq, struct rq_flags *rf), (rq, rf))
 SCHED_GOV_OP(balance_trigger, void, (struct rq *rq), (rq))
 SCHED_GOV_OP(update_idle_core, void, (struct rq *rq), (rq))
+SCHED_GOV_OP(update_idle, void, (struct rq *rq, bool idle), (rq, idle))
 SCHED_GOV_OP(cpu_util, unsigned long, (int cpu), (cpu))
 SCHED_GOV_OP(cpu_util_boost, unsigned long, (int cpu), (cpu))
 
