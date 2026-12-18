@@ -230,6 +230,30 @@ static void set_next_task_desktop(struct rq *rq, struct task_struct *p,
 	if (skiplist_node_queued(&p->dt.node))
 		__dequeue_desktop(rq, p);
 	p->se.exec_start = rq_clock_task(rq);
+
+	/*
+	 * The tick is the only thing that ends a slice. A task that starts
+	 * in the first half of a tick period is not allowed to run into the
+	 * second half of the next one, so the tick takes half a tick off its
+	 * slice when it decides whether the slice is used up. Only ticks that
+	 * find a desktop task running stamp last_tick: the first slice after
+	 * the CPU ran something else, or nothing, gets no dither.
+	 */
+	if (rq_clock(rq) - rq->dt.last_tick > TICK_NSEC / 2)
+		rq->dt.dither = 0;
+	else
+		rq->dt.dither = TICK_NSEC / 2;
+}
+
+/* End the running task's slice when there is not enough of it left */
+static void task_tick_desktop(struct rq *rq, struct task_struct *curr, int queued)
+{
+	update_curr_desktop(rq);
+	update_niffies(rq);
+	rq->dt.last_tick = rq_clock(rq);
+
+	if (curr->dt.time_slice - (s64)rq->dt.dither < (s64)DESKTOP_RESCHED_NS)
+		resched_curr(rq);
 }
 
 void __init init_desktop_rq(struct rq *rq)
@@ -246,5 +270,6 @@ DEFINE_SCHED_CLASS(desktop) = {
 	.pick_task		= pick_task_desktop,
 	.put_prev_task		= put_prev_task_desktop,
 	.set_next_task		= set_next_task_desktop,
+	.task_tick		= task_tick_desktop,
 	.update_curr		= update_curr_desktop,
 };
