@@ -24,7 +24,7 @@
  * The time slice every task gets, whatever its nice value, in ms. Tasks of
  * the same nice value take turns at this interval.
  */
-static unsigned int desktop_rr_interval = 6;
+unsigned int sysctl_sched_desktop_rr_interval __read_mostly = 6;
 
 /*
  * How far ahead a task's deadline is set, relative to nice -20, in 128ths:
@@ -59,7 +59,7 @@ static inline u64 desktop_task_slice(struct task_struct *p)
 	if (p->req_slice)
 		return clamp_t(u64, p->req_slice, NSEC_PER_MSEC / 10,
 			       NSEC_PER_MSEC * 100);
-	return (u64)desktop_rr_interval * NSEC_PER_MSEC;
+	return (u64)sysctl_sched_desktop_rr_interval * NSEC_PER_MSEC;
 }
 
 static inline u64 desktop_deadline_diff(struct task_struct *p)
@@ -111,9 +111,9 @@ static void desktop_check_deadline(struct rq *rq, struct task_struct *p)
 		desktop_slice_expired(rq, p);
 }
 
-static inline u64 desktop_key(struct task_struct *p)
+static inline u64 desktop_key(const struct task_struct *p)
 {
-	if (task_has_idle_policy(p))
+	if (idle_policy(p->policy))
 		return p->dt.deadline | DESKTOP_IDLE_KEY;
 	return p->dt.deadline;
 }
@@ -485,7 +485,7 @@ static struct task_struct *desktop_steal(struct rq *rq, u64 best_key)
 	return best;
 }
 
-static struct task_struct *pick_task_desktop(struct rq *rq, struct rq_flags *rf)
+struct task_struct *pick_task_desktop(struct rq *rq, struct rq_flags *rf)
 {
 	struct skiplist_node *first = skiplist_first(&rq->dt.queue);
 	struct task_struct *donor = rq->donor, *p = NULL, *stolen;
@@ -826,6 +826,107 @@ void desktop_balance_trigger(struct rq *rq)
 		raw_spin_rq_unlock(idle_rq);
 	}
 }
+
+/*
+ * A task's desktop state, reset at fork, before task_fork() sets it from
+ * its parent's, and by a switch to the desktop governor, before
+ * init_desktop_task_switch() starts it afresh. A task that never comes to
+ * the desktop class through either, as a real-time task forked by a
+ * real-time task, starts with its slice used up, so its first deadline is
+ * set when it first stops running.
+ */
+void init_desktop_task(struct task_struct *p)
+{
+	skiplist_node_init(&p->dt.node);
+	/* dup_task_struct() copied the parent's */
+	p->dt.on_rq = false;
+	p->dt.deadline = 0;
+	p->dt.deadline_diff = 0;
+	p->dt.time_slice = 0;
+}
+
+/*
+ * The last step of a switch to the desktop governor, for every task, with
+ * its rq locked and its clock updated: a new slice and a deadline from now.
+ */
+void init_desktop_task_switch(struct task_struct *p)
+{
+	struct rq *rq = task_rq(p);
+
+	lockdep_assert_rq_held(rq);
+
+	update_niffies(rq);
+	desktop_slice_expired(rq, p);
+}
+
+u64 task_slice_desktop(struct task_struct *p)
+{
+	return desktop_task_slice(p);
+}
+
+/* For core scheduling: whether @a is to run after @b */
+bool desktop_prio_less(const struct task_struct *a, const struct task_struct *b,
+		       bool in_fi)
+{
+	return desktop_key(a) > desktop_key(b);
+}
+
+#ifdef CONFIG_FAIR_GROUP_SCHED
+/*
+ * There is no group scheduling: the tasks of all groups are scheduled as
+ * one. A group's weight, idle setting and bandwidth limit are kept, for
+ * reading them back, and for an autogroup's nice value to be set, but have
+ * no effect. A group gets no fair state (tg->cfs_rq stays NULL), only
+ * fair's defaults for these, so that its cgroup files read and take writes
+ * as they do under the server governor.
+ */
+int sched_group_alloc_desktop(struct task_group *tg, struct task_group *parent)
+{
+	tg->shares = NICE_0_LOAD;
+#ifdef CONFIG_CFS_BANDWIDTH
+	raw_spin_lock_init(&tg->cfs_bandwidth.lock);
+	tg->cfs_bandwidth.period = us_to_ktime(default_bw_period_us());
+	tg->cfs_bandwidth.quota = RUNTIME_INF;
+	tg->cfs_bandwidth.hierarchical_quota =
+		parent->cfs_bandwidth.hierarchical_quota;
+#endif
+	return 1;
+}
+
+int sched_group_set_shares_desktop(struct task_group *tg, unsigned long shares)
+{
+	if (tg == &root_task_group)
+		return -EINVAL;
+
+	WRITE_ONCE(tg->shares, clamp(shares, scale_load(MIN_SHARES),
+				     scale_load(MAX_SHARES)));
+	return 0;
+}
+
+int sched_group_set_idle_desktop(struct task_group *tg, long idle)
+{
+	if (tg == &root_task_group)
+		return -EINVAL;
+	if (idle < 0 || idle > 1)
+		return -EINVAL;
+
+	WRITE_ONCE(tg->idle, idle);
+	return 0;
+}
+#endif
+
+#ifdef CONFIG_CFS_BANDWIDTH
+void sched_group_set_bandwidth_desktop(struct task_group *tg, u64 period,
+				       u64 quota, u64 burst)
+{
+	struct cfs_bandwidth *cfs_b = &tg->cfs_bandwidth;
+
+	guard(raw_spinlock_irq)(&cfs_b->lock);
+	cfs_b->period = ns_to_ktime(period);
+	cfs_b->quota = quota;
+	cfs_b->burst = burst;
+}
+#endif
 
 void __init init_desktop_rq(struct rq *rq)
 {

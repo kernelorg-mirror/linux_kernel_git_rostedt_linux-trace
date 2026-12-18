@@ -155,6 +155,44 @@ struct cpuidle_state;
 #define sched_gov_server_cpu_util			cpu_util_cfs
 #define sched_gov_server_cpu_util_boost			cpu_util_cfs_boost
 
+/*
+ * The desktop governor: MuQSS, in desktop_sched_class. It has no group
+ * scheduling and no load balancer, so most of the group, balancing and
+ * core scheduling ops do nothing.
+ */
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+#define sched_gov_desktop_class				desktop_sched_class
+#define sched_gov_desktop_pick_task			pick_task_desktop
+#define sched_gov_desktop_balance_trigger		desktop_balance_trigger
+#define sched_gov_desktop_update_idle_core		sched_gov_desktop_nop_rq
+#define sched_gov_desktop_update_idle			update_idle_desktop
+#define sched_gov_desktop_cpu_util			cpu_util_desktop
+#define sched_gov_desktop_cpu_util_boost		cpu_util_desktop
+#define sched_gov_desktop_init_task			init_desktop_task
+#define sched_gov_desktop_init_task_fork		sched_gov_desktop_nop_task
+#define sched_gov_desktop_init_task_new			sched_gov_desktop_nop_task
+#define sched_gov_desktop_setparam			sched_gov_desktop_setparam_nop
+#define sched_gov_desktop_task_slice			task_slice_desktop
+#define sched_gov_desktop_print_sysctl			print_desktop_sysctl
+#define sched_gov_desktop_print_cpu			print_desktop_stats
+#define sched_gov_desktop_print_task_header		print_desktop_task_header
+#define sched_gov_desktop_print_task			print_desktop_task
+#define sched_gov_desktop_nohz_balance_enter_idle	sched_gov_desktop_nop_cpu
+#define sched_gov_desktop_nohz_run_idle_balance		sched_gov_desktop_nop_cpu
+#define sched_gov_desktop_nohz_balance_exit_idle	sched_gov_desktop_nop_rq
+#define sched_gov_desktop_task_bw_constrained		sched_gov_desktop_bw_constrained
+#define sched_gov_desktop_core_prio_less		desktop_prio_less
+#define sched_gov_desktop_core_task_picked		sched_gov_desktop_task_picked
+#define sched_gov_desktop_set_task_rq			sched_gov_desktop_set_task_rq_nop
+#define sched_gov_desktop_alloc_tg			sched_group_alloc_desktop
+#define sched_gov_desktop_online_tg			sched_gov_desktop_nop_tg
+#define sched_gov_desktop_unregister_tg			sched_gov_desktop_nop_tg
+#define sched_gov_desktop_free_tg			sched_gov_desktop_nop_tg
+#define sched_gov_desktop_set_shares			sched_group_set_shares_desktop
+#define sched_gov_desktop_set_idle			sched_group_set_idle_desktop
+#define sched_gov_desktop_set_bandwidth			sched_group_set_bandwidth_desktop
+#endif
+
 #ifdef CONFIG_SCHED_GOV_DEFAULT_EEVDF
 # define sched_gov_default(x)			sched_gov_server_##x
 #endif
@@ -3496,8 +3534,48 @@ extern const struct sched_class desktop_sched_class;
 extern void init_desktop_rq(struct rq *rq);
 extern void update_idle_desktop(struct rq *rq, bool idle);
 extern void desktop_activate(void);
+extern unsigned int sysctl_sched_desktop_rr_interval;
 extern void desktop_balance_trigger(struct rq *rq);
 extern unsigned long cpu_util_desktop(int cpu);
+extern struct task_struct *pick_task_desktop(struct rq *rq, struct rq_flags *rf);
+extern void init_desktop_task(struct task_struct *p);
+extern void init_desktop_task_switch(struct task_struct *p);
+extern u64 task_slice_desktop(struct task_struct *p);
+extern void print_desktop_sysctl(struct seq_file *m);
+extern void print_desktop_stats(struct seq_file *m, int cpu);
+extern void print_desktop_task_header(struct seq_file *m);
+extern void print_desktop_task(struct seq_file *m, struct task_struct *p);
+extern bool desktop_prio_less(const struct task_struct *a,
+			      const struct task_struct *b, bool in_fi);
+#ifdef CONFIG_FAIR_GROUP_SCHED
+extern int sched_group_alloc_desktop(struct task_group *tg,
+				     struct task_group *parent);
+extern int sched_group_set_shares_desktop(struct task_group *tg,
+					  unsigned long shares);
+extern int sched_group_set_idle_desktop(struct task_group *tg, long idle);
+#endif
+#ifdef CONFIG_CFS_BANDWIDTH
+extern void sched_group_set_bandwidth_desktop(struct task_group *tg,
+					      u64 period, u64 quota, u64 burst);
+#endif
+
+/* The ops the desktop governor has nothing to do in */
+static inline void sched_gov_desktop_nop_rq(struct rq *rq) { }
+static inline void sched_gov_desktop_nop_cpu(int cpu) { }
+static inline void sched_gov_desktop_nop_task(struct task_struct *p) { }
+static inline void sched_gov_desktop_nop_tg(struct task_group *tg) { }
+static inline void
+sched_gov_desktop_setparam_nop(struct task_struct *p, const struct sched_attr *attr) { }
+static inline bool sched_gov_desktop_bw_constrained(struct task_struct *p)
+{
+	return false;
+}
+
+static inline void
+sched_gov_desktop_task_picked(struct rq *rq, struct task_struct *p, bool in_fi) { }
+
+static inline void
+sched_gov_desktop_set_task_rq_nop(struct task_struct *p, unsigned int cpu) { }
 #endif
 extern const struct sched_class idle_sched_class;
 
