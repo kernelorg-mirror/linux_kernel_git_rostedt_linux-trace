@@ -214,7 +214,7 @@ static inline int __task_prio(const struct task_struct *p,
 	if (task_on_scx(p))
 		return MAX_RT_PRIO + MAX_NICE + 1; /* 120, squash ext */
 
-	return MAX_RT_PRIO + MAX_NICE; /* 119, squash fair */
+	return MAX_RT_PRIO + MAX_NICE; /* 119, squash the governor's */
 }
 
 DEFINE_SCHED_GOV_OP(core_prio_less);
@@ -261,7 +261,7 @@ static inline bool __prio_less(const struct task_struct *a,
 		return !dl_time_before(a_dl->deadline, b_dl->deadline);
 	}
 
-	if (pa == MAX_RT_PRIO + MAX_NICE)	/* fair */
+	if (pa == MAX_RT_PRIO + MAX_NICE)	/* the governor's */
 		return sched_gov_core_prio_less(a, b, in_fi);
 
 #ifdef CONFIG_SCHED_CLASS_EXT
@@ -1496,7 +1496,7 @@ static inline bool __need_bw_check(struct rq *rq, struct task_struct *p)
 	if (rq->nr_running != 1)
 		return false;
 
-	if (p->sched_class != &fair_sched_class)
+	if (p->sched_class != sched_gov_class())
 		return false;
 
 	if (!task_on_rq_queued(p))
@@ -2688,8 +2688,8 @@ static inline bool task_can_migrate_to_preferred(struct task_struct *p, int cpu)
 	if (cpu_preferred(cpu))
 		return false;
 
-	/* Only FAIR tasks honor preferred CPU state */
-	if (unlikely(p->sched_class != &fair_sched_class))
+	/* Only the governor's tasks honor preferred CPU state */
+	if (unlikely(p->sched_class != sched_gov_class()))
 		return false;
 
 	/* Ignore preferred state if task affinity is changing */
@@ -6437,12 +6437,12 @@ __pick_next_task(struct rq *rq, struct rq_flags *rf)
 		goto restart;
 
 	/*
-	 * Optimization: we know that if all tasks are in the fair class we can
-	 * call the governor's pick directly, but only if the @prev task wasn't
-	 * of a higher scheduling class, because otherwise those lose the
+	 * Optimization: we know that if all tasks are in the governor's class
+	 * we can call the governor's pick directly, but only if the @prev task
+	 * wasn't of a higher scheduling class, because otherwise those lose the
 	 * opportunity to pull in more work from other CPUs.
 	 */
-	if (likely(!sched_class_above(rq->donor->sched_class, &fair_sched_class) &&
+	if (likely(!sched_class_above(rq->donor->sched_class, sched_gov_class()) &&
 		   rq->nr_running == rq->nr_gov_queued)) {
 
 		p = sched_gov_pick_task(rq, rf);
@@ -7935,7 +7935,7 @@ const struct sched_class *__setscheduler_class(int policy, int prio)
 		return &ext_sched_class;
 #endif
 
-	return &fair_sched_class;
+	return sched_gov_class();
 }
 
 #ifdef CONFIG_RT_MUTEXES

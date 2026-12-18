@@ -122,6 +122,7 @@ struct cpuidle_state;
  * them by the count of task groups and sched_gov_tg_rwsem.
  */
 #ifdef CONFIG_SCHED_GOV_DEFAULT_EEVDF
+# define sched_gov_default_class			fair_sched_class
 # define sched_gov_default_pick_task			pick_task_fair
 # define sched_gov_default_balance_trigger		sched_balance_trigger
 # define sched_gov_default_nohz_balance_enter_idle	nohz_balance_enter_idle_fair
@@ -3330,6 +3331,16 @@ extern const struct sched_class dl_sched_class;
 extern const struct sched_class rt_sched_class;
 extern const struct sched_class fair_sched_class;
 extern const struct sched_class idle_sched_class;
+
+/*
+ * The governor's class: the one SCHED_{NORMAL,BATCH,IDLE} tasks are in.
+ * Core compares against it where it means "the governor", rather than
+ * naming a governor's class. For now it is always the default governor's.
+ */
+static __always_inline const struct sched_class *sched_gov_class(void)
+{
+	return &sched_gov_default_class;
+}
 
 /* Whether @class is in the governors' region of the class order */
 static inline bool sched_class_in_gov_region(const struct sched_class *class)
