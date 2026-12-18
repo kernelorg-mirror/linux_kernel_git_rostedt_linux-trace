@@ -9250,6 +9250,9 @@ void __init sched_init(void)
 		init_sched_fair_rq(rq);
 		init_rt_rq(&rq->rt);
 		init_dl_rq(&rq->dl);
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+		init_desktop_rq(rq);
+#endif
 
 #ifdef CONFIG_RT_GROUP_SCHED
 		/*

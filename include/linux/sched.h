@@ -570,6 +570,32 @@ struct sched_statistics {
 #endif /* CONFIG_SCHEDSTATS */
 } ____cacheline_aligned;
 
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+#define SKIPLIST_LEVELS			4
+
+/* A node of a skip list, see kernel/sched/skiplist.h */
+struct skiplist_node {
+	u64				key;
+	struct skiplist_node		*next[SKIPLIST_LEVELS];
+	struct skiplist_node		*prev[SKIPLIST_LEVELS];
+};
+
+/* The desktop governor's per-task state */
+struct sched_desktop_entity {
+	/* On its CPU's queue while runnable and not running */
+	struct skiplist_node		node;
+	/* Virtual deadline, in niffies */
+	u64				deadline;
+	/* Left of the time slice, in ns */
+	s64				time_slice;
+	/*
+	 * Enqueued in the class, running or not. Unlike p->on_rq, it is
+	 * cleared by a DEQUEUE_SAVE dequeue.
+	 */
+	bool				on_rq;
+};
+#endif
+
 struct sched_entity {
 	/* For load-balancing: */
 	struct load_weight		load;
@@ -905,6 +931,9 @@ struct task_struct {
 	struct sched_dl_entity		*dl_server;
 #ifdef CONFIG_SCHED_CLASS_EXT
 	struct sched_ext_entity		scx;
+#endif
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+	struct sched_desktop_entity	dt;
 #endif
 #ifdef CONFIG_SCHED_TASK_LIST
 	struct sched_tasks_node		sched_tasks_node;
