@@ -220,6 +220,8 @@ config SCHED_GOVERNORS
 	  architectures every governor call in the scheduler's hot paths
 	  becomes an indirect call.
 
+	  See Documentation/scheduler/sched-governors.rst.
+
 	  If unsure, say N.
 
 choice
