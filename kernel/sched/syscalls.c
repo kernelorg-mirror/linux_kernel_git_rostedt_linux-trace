@@ -253,7 +253,9 @@ static void __setscheduler_params(struct task_struct *p,
 	} else if (fair_policy(policy)) {
 		p->static_prio = NICE_TO_PRIO(attr->sched_nice);
 		p->req_slice = attr->sched_runtime;
-		sched_gov_setparam(p, attr);
+		/* Stored, but see sched_gov_task_stale() */
+		if (!sched_gov_task_stale(p))
+			sched_gov_setparam(p, attr);
 	}
 
 	/* rt-policy tasks do not have a timerslack */
@@ -1539,7 +1541,8 @@ static int sched_rr_get_interval(pid_t pid, struct timespec64 *t)
 
 		scoped_guard (task_rq_lock, p) {
 			struct rq *rq = scope.rq;
-			if (p->sched_class->get_rr_interval)
+			if (p->sched_class->get_rr_interval &&
+			    !sched_gov_skip_class(p, p->sched_class))
 				time_slice = p->sched_class->get_rr_interval(rq, p);
 		}
 	}

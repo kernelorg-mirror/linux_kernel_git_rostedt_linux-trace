@@ -1601,7 +1601,8 @@ int tg_nop(struct task_group *tg, void *data)
  */
 void sched_reweight_task(struct task_struct *p)
 {
-	if (p->sched_class->reweight_task)
+	if (p->sched_class->reweight_task &&
+	    !sched_gov_skip_class(p, p->sched_class))
 		p->sched_class->reweight_task(task_rq(p), p);
 }
 
@@ -2972,8 +2973,12 @@ do_set_cpus_allowed(struct task_struct *p, struct affinity_context *ctx)
 	lockdep_assert_held(&p->pi_lock);
 	lockdep_assert_rq_held(task_rq(p));
 
-	scoped_guard (sched_change, p, DEQUEUE_SAVE)
-		p->sched_class->set_cpus_allowed(p, ctx);
+	scoped_guard (sched_change, p, DEQUEUE_SAVE) {
+		if (sched_gov_skip_class(p, p->sched_class))
+			set_cpus_allowed_common(p, ctx);
+		else
+			p->sched_class->set_cpus_allowed(p, ctx);
+	}
 }
 
 /*
@@ -4855,6 +4860,8 @@ static void __sched_fork(u64 clone_flags, struct task_struct *p)
 	p->se.sum_exec_runtime		= 0;
 	p->se.nr_migrations		= 0;
 
+	/* Counted as a fork in progress, so no switch comes in between */
+	sched_gov_stamp_task(p);
 	sched_gov_init_task(p);
 	init_cfs_throttle_work(p);
 
@@ -9799,6 +9806,14 @@ static void sched_change_group(struct task_struct *tsk)
 	tg = autogroup_task_group(tsk, tg);
 	tsk->sched_task_group = tg;
 
+	/*
+	 * The runqueues of a stale task's group are the governor's, see
+	 * sched_gov_task_stale(). An exiting task's group never changes
+	 * anyway, whatever its class.
+	 */
+	if (sched_gov_task_stale(tsk))
+		return;
+
 #ifdef CONFIG_FAIR_GROUP_SCHED
 	if (tsk->sched_class->task_change_group)
 		tsk->sched_class->task_change_group(tsk);
@@ -11491,6 +11506,7 @@ struct sched_change_ctx *sched_change_begin(struct task_struct *p, unsigned int 
 {
 	struct sched_change_ctx *ctx = this_cpu_ptr(&sched_change_ctx);
 	struct rq *rq = task_rq(p);
+	bool skip;
 
 	/*
 	 * Must exclusively use matched flags since this is both dequeue and
@@ -11505,7 +11521,10 @@ struct sched_change_ctx *sched_change_begin(struct task_struct *p, unsigned int 
 		flags |= DEQUEUE_NOCLOCK;
 	}
 
-	if ((flags & DEQUEUE_CLASS) && p->sched_class->switching_from)
+	/* Neither queued nor running if so: see sched_gov_task_stale() */
+	skip = sched_gov_skip_class(p, p->sched_class);
+
+	if ((flags & DEQUEUE_CLASS) && p->sched_class->switching_from && !skip)
 		p->sched_class->switching_from(rq, p);
 
 	*ctx = (struct sched_change_ctx){
@@ -11517,7 +11536,7 @@ struct sched_change_ctx *sched_change_begin(struct task_struct *p, unsigned int 
 	};
 
 	if (!(flags & DEQUEUE_CLASS)) {
-		if (p->sched_class->get_prio)
+		if (p->sched_class->get_prio && !skip)
 			ctx->prio = p->sched_class->get_prio(rq, p);
 		else
 			ctx->prio = p->prio;
@@ -11528,7 +11547,7 @@ struct sched_change_ctx *sched_change_begin(struct task_struct *p, unsigned int 
 	if (ctx->running)
 		put_prev_task(rq, p);
 
-	if ((flags & DEQUEUE_CLASS) && p->sched_class->switched_from)
+	if ((flags & DEQUEUE_CLASS) && p->sched_class->switched_from && !skip)
 		p->sched_class->switched_from(rq, p);
 
 	return ctx;
@@ -11545,6 +11564,10 @@ void sched_change_end(struct sched_change_ctx *ctx)
 	 * Changing class without *QUEUE_CLASS is bad.
 	 */
 	WARN_ON_ONCE(p->sched_class != ctx->class && !(ctx->flags & ENQUEUE_CLASS));
+
+	/* Neither queued nor running: see sched_gov_task_stale() */
+	if (sched_gov_skip_class(p, p->sched_class))
+		return;
 
 	if ((ctx->flags & ENQUEUE_CLASS) && p->sched_class->switching_to)
 		p->sched_class->switching_to(rq, p);

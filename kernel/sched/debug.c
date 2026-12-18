@@ -1003,7 +1003,14 @@ print_task(struct seq_file *m, struct rq *rq, struct task_struct *p)
 		SEQ_printf(m, " %c", task_state_to_char(p));
 
 	SEQ_printf(m, " %15s %5d", p->comm, task_pid_nr(p));
-	sched_gov_print_task(m, p);
+	if (!IS_ENABLED(CONFIG_SCHED_GOVERNORS)) {
+		sched_gov_print_task(m, p);
+	} else {
+		/* A stale task has no governor columns: see sched_gov_task_stale() */
+		guard(preempt)();
+		if (!sched_gov_task_stale(p))
+			sched_gov_print_task(m, p);
+	}
 	SEQ_printf(m, " %9lld.%06ld %9lld   %5d ",
 		   SPLIT_NS(p->se.sum_exec_runtime),
 		   (long long)(p->nvcsw + p->nivcsw),

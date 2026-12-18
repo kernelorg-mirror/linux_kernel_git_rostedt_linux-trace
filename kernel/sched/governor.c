@@ -29,6 +29,15 @@ static const struct sched_governor *const sched_governors[] = {
 	&sched_gov_server_governor,
 };
 
+/* Bumped by each switch, see sched_gov_task_stale() */
+unsigned int sched_gov_seq;
+
+/* Whether @class is a governor's, active or not */
+bool sched_class_is_gov(const struct sched_class *class)
+{
+	return sched_class_in_gov_region(class);
+}
+
 /*
  * The active governor, and its class for sched_gov_class(). A switch changes
  * both with every CPU stopped.
@@ -145,6 +154,13 @@ static void sched_gov_switch_task(struct task_struct *p,
 	struct rq_flags rf;
 	struct rq *rq;
 
+	/*
+	 * Not stale from here on, see sched_gov_task_stale(): first, as the
+	 * class change below must call the old class' switching_from() and
+	 * switched_from(). The idle tasks are never in a governor, but get
+	 * stamped too.
+	 */
+	sched_gov_stamp_task(p);
 	if (p->sched_class == &idle_sched_class)
 		return;
 
@@ -207,6 +223,7 @@ static int sched_gov_switch_stopped(void *data)
 
 	WRITE_ONCE(sched_gov_cur, new);
 	WRITE_ONCE(sched_gov_cur_class, new->class);
+	WRITE_ONCE(sched_gov_seq, sched_gov_seq + 1);
 	autogroup_switch_graft();
 
 	list_for_each_entry(pos, &sched_tasks, node) {
