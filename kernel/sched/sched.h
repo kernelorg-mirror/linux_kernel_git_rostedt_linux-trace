@@ -100,9 +100,10 @@ struct cpuidle_state;
 /*
  * The governor (the class implementing SCHED_{NORMAL,BATCH,IDLE}) is
  * called from core through sched_gov_<op>() wrappers. Each op is declared
- * with DECLARE_SCHED_GOV_OP(op) and listed in gov_ops.h, and calls
- * sched_gov_default_<op>, which maps it to the default governor chosen in
- * Kconfig.
+ * with DECLARE_SCHED_GOV_OP(op) and listed in gov_ops.h. Each governor
+ * maps every op to one of its functions, as sched_gov_server_<op> below
+ * does, and an op starts out calling sched_gov_default(op), the function
+ * of the default governor chosen in Kconfig.
  *
  * Without CONFIG_SCHED_GOVERNORS an op is a direct call to that function.
  * With it, an op is a static call named sched_gov_<op> (the symbols are
@@ -121,48 +122,51 @@ struct cpuidle_state;
  * called preemptible through sched_gov_call_tg(): a switch is kept out of
  * them by the count of task groups and sched_gov_tg_rwsem.
  */
+/* The server governor: EEVDF, in fair_sched_class */
+#define sched_gov_server_class				fair_sched_class
+#define sched_gov_server_pick_task			pick_task_fair
+#define sched_gov_server_balance_trigger		sched_balance_trigger
+#define sched_gov_server_nohz_balance_enter_idle	nohz_balance_enter_idle_fair
+#define sched_gov_server_nohz_run_idle_balance		nohz_run_idle_balance
+#define sched_gov_server_nohz_balance_exit_idle		nohz_balance_exit_idle
+#define sched_gov_server_task_bw_constrained		cfs_task_bw_constrained
+#define sched_gov_server_core_prio_less			cfs_prio_less
+#define sched_gov_server_core_task_picked		task_vruntime_update
+#define sched_gov_server_set_task_rq			set_task_rq_fair
+#define sched_gov_server_update_idle_core		__update_idle_core
+#define sched_gov_server_setparam			__setparam_fair
+#define sched_gov_server_task_slice			task_slice_fair
+#define sched_gov_server_init_task			init_fair_task
+#define sched_gov_server_init_task_fork			init_fair_task_fork
+#define sched_gov_server_init_task_new			init_fair_task_new
+#define sched_gov_server_alloc_tg			alloc_fair_sched_group
+#define sched_gov_server_online_tg			online_fair_sched_group
+#define sched_gov_server_unregister_tg			unregister_fair_sched_group
+#define sched_gov_server_free_tg			free_fair_sched_group
+#define sched_gov_server_set_shares			sched_group_set_shares_fair
+#define sched_gov_server_set_idle			sched_group_set_idle_fair
+#define sched_gov_server_set_bandwidth			tg_set_cfs_bandwidth_fair
+#define sched_gov_server_print_sysctl			print_fair_sysctl
+#define sched_gov_server_print_cpu			print_cfs_stats
+#define sched_gov_server_print_task_header		print_fair_task_header
+#define sched_gov_server_print_task			print_fair_task
+#define sched_gov_server_cpu_util			cpu_util_cfs
+#define sched_gov_server_cpu_util_boost			cpu_util_cfs_boost
+
 #ifdef CONFIG_SCHED_GOV_DEFAULT_EEVDF
-# define sched_gov_default_class			fair_sched_class
-# define sched_gov_default_pick_task			pick_task_fair
-# define sched_gov_default_balance_trigger		sched_balance_trigger
-# define sched_gov_default_nohz_balance_enter_idle	nohz_balance_enter_idle_fair
-# define sched_gov_default_nohz_run_idle_balance	nohz_run_idle_balance
-# define sched_gov_default_nohz_balance_exit_idle	nohz_balance_exit_idle
-# define sched_gov_default_task_bw_constrained		cfs_task_bw_constrained
-# define sched_gov_default_core_prio_less		cfs_prio_less
-# define sched_gov_default_core_task_picked		task_vruntime_update
-# define sched_gov_default_set_task_rq			set_task_rq_fair
-# define sched_gov_default_update_idle_core		__update_idle_core
-# define sched_gov_default_setparam			__setparam_fair
-# define sched_gov_default_task_slice			task_slice_fair
-# define sched_gov_default_init_task			init_fair_task
-# define sched_gov_default_init_task_fork		init_fair_task_fork
-# define sched_gov_default_init_task_new		init_fair_task_new
-# define sched_gov_default_alloc_tg			alloc_fair_sched_group
-# define sched_gov_default_online_tg			online_fair_sched_group
-# define sched_gov_default_unregister_tg		unregister_fair_sched_group
-# define sched_gov_default_free_tg			free_fair_sched_group
-# define sched_gov_default_set_shares			sched_group_set_shares_fair
-# define sched_gov_default_set_idle			sched_group_set_idle_fair
-# define sched_gov_default_set_bandwidth		tg_set_cfs_bandwidth_fair
-# define sched_gov_default_print_sysctl		print_fair_sysctl
-# define sched_gov_default_print_cpu			print_cfs_stats
-# define sched_gov_default_print_task_header		print_fair_task_header
-# define sched_gov_default_print_task			print_fair_task
-# define sched_gov_default_cpu_util			cpu_util_cfs
-# define sched_gov_default_cpu_util_boost		cpu_util_cfs_boost
+# define sched_gov_default(x)			sched_gov_server_##x
 #endif
 
 #ifdef CONFIG_SCHED_GOVERNORS
 # define DECLARE_SCHED_GOV_OP(op)					\
-	DECLARE_STATIC_CALL(sched_gov_##op, sched_gov_default_##op)
+	DECLARE_STATIC_CALL(sched_gov_##op, sched_gov_default(op))
 # define __sched_gov_op(op)		static_call(sched_gov_##op)
 #else
 # define DECLARE_SCHED_GOV_OP(op)					\
-	static __always_inline typeof(sched_gov_default_##op) *		\
+	static __always_inline typeof(sched_gov_default(op)) *		\
 	__sched_gov_##op(void)						\
 	{								\
-		return sched_gov_default_##op;				\
+		return sched_gov_default(op);				\
 	}
 # define __sched_gov_op(op)		(__sched_gov_##op())
 #endif
@@ -3341,7 +3345,7 @@ extern const struct sched_class idle_sched_class;
  */
 static __always_inline const struct sched_class *sched_gov_class(void)
 {
-	return &sched_gov_default_class;
+	return &sched_gov_default(class);
 }
 
 /* Whether @class is in the governors' region of the class order */
@@ -5067,6 +5071,30 @@ DEFINE_CLASS(sched_change, struct sched_change_ctx *,
 	     struct task_struct *p, unsigned int flags)
 
 DEFINE_CLASS_IS_UNCONDITIONAL(sched_change)
+
+#ifdef CONFIG_SCHED_GOVERNORS
+/*
+ * A governor's function for each op. Every op must be set: a switch calls
+ * them through forwarders that do not check.
+ */
+struct sched_gov_ops {
+#define SCHED_GOV_OP(op, ret, params, args)	ret (*op)params;
+#include "gov_ops.h"
+};
+
+/*
+ * A scheduler governor: the class its SCHED_{NORMAL,BATCH,IDLE} tasks are
+ * in, and its ops.
+ */
+struct sched_governor {
+	const char			*name;
+	const struct sched_class	*class;
+	struct sched_gov_ops		ops;
+};
+
+struct dentry;
+extern void sched_gov_debugfs_init(struct dentry *parent);
+#endif
 
 #include "ext/ext.h"
 
