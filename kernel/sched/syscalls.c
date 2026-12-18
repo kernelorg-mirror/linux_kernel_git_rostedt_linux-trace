@@ -238,9 +238,6 @@ DEFINE_CLASS(find_get_task, struct task_struct *, if (_T) put_task_struct(_T),
  */
 #define SETPARAM_POLICY	-1
 
-DEFINE_SCHED_GOV_OP(setparam);
-DEFINE_SCHED_GOV_OP(task_slice);
-
 static void __setscheduler_params(struct task_struct *p,
 		const struct sched_attr *attr)
 {

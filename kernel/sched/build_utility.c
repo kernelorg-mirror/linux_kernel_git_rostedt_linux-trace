@@ -70,6 +70,10 @@
 
 #include "debug.c"
 
+#ifdef CONFIG_SCHED_GOVERNORS
+# include "governor.c"
+#endif
+
 #ifdef CONFIG_SCHEDSTATS
 # include "stats.c"
 #endif
