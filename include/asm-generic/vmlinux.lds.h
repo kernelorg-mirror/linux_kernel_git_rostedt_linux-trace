@@ -160,6 +160,7 @@
 	*(__rt_sched_class)			\
 	__sched_class_gov_begin = .;		\
 	*(__fair_sched_class)			\
+	*(__desktop_sched_class)		\
 	__sched_class_gov_end = .;		\
 	*(__ext_sched_class)			\
 	*(__idle_sched_class)			\

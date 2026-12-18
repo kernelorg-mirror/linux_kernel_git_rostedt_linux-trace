@@ -224,6 +224,19 @@ config SCHED_GOVERNORS
 
 	  If unsure, say N.
 
+config SCHED_GOV_DESKTOP
+	bool "Desktop governor (MuQSS)"
+	depends on SCHED_GOVERNORS
+	help
+	  The "desktop" governor, a port of Con Kolivas' Multiple Queue
+	  Skiplist Scheduler (MuQSS). It runs SCHED_NORMAL, SCHED_BATCH
+	  and SCHED_IDLE tasks by virtual deadline, with one queue per CPU,
+	  and moves tasks between CPUs when they are picked rather than
+	  with a periodic load balancer. It favours latency over
+	  throughput, and has no group scheduling.
+
+	  If unsure, say N.
+
 choice
 	prompt "Default SCHED_OTHER governor"
 	default SCHED_GOV_DEFAULT_EEVDF
