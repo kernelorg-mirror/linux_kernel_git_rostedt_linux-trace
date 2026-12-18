@@ -5000,6 +5000,22 @@ void scx_post_fork(struct task_struct *p)
 	percpu_up_read(&scx_fork_rwsem);
 }
 
+#ifdef CONFIG_SCHED_GOVERNORS
+/*
+ * For a governor switch, which must not run while a BPF scheduler is being
+ * enabled or disabled: both walk every task and change task classes.
+ */
+void scx_enable_lock(void)
+{
+	mutex_lock(&scx_enable_mutex);
+}
+
+void scx_enable_unlock(void)
+{
+	mutex_unlock(&scx_enable_mutex);
+}
+#endif
+
 void scx_cancel_fork(struct task_struct *p)
 {
 	if (scx_init_task_enabled) {

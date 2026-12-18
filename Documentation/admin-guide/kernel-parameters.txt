@@ -6804,6 +6804,14 @@ Kernel parameters
 			cost of significant additional memory use for tables.
 
 
+	sched_governor=	[KNL] Switch to the named scheduler governor, the
+			class that runs SCHED_NORMAL, SCHED_BATCH and
+			SCHED_IDLE tasks, during boot. The governors built in
+			are listed in /sys/kernel/debug/sched/governors.
+			An unknown name keeps the default governor.
+			Format: <string>
+			Depends on CONFIG_SCHED_GOVERNORS.
+
 	sched_proxy_exec= [KNL]
 			Enables or disables "proxy execution" style
 			solution to mutex-based priority inversion.

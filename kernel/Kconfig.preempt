@@ -205,6 +205,7 @@ config PREFERRED_CPU
 
 config SCHED_GOVERNORS
 	bool "Runtime-switchable SCHED_OTHER governors"
+	select SCHED_TASK_LIST
 	help
 	  The scheduling class that runs SCHED_NORMAL, SCHED_BATCH and
 	  SCHED_IDLE tasks is called the governor. Without this option the
