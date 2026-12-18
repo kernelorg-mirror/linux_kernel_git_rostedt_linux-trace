@@ -3322,6 +3322,8 @@ const struct sched_class name##_sched_class \
 /* Defined in include/asm-generic/vmlinux.lds.h */
 extern struct sched_class __sched_class_highest[];
 extern struct sched_class __sched_class_lowest[];
+extern struct sched_class __sched_class_gov_begin[];
+extern struct sched_class __sched_class_gov_end[];
 
 extern const struct sched_class stop_sched_class;
 extern const struct sched_class dl_sched_class;
@@ -3329,16 +3331,24 @@ extern const struct sched_class rt_sched_class;
 extern const struct sched_class fair_sched_class;
 extern const struct sched_class idle_sched_class;
 
+/* Whether @class is in the governors' region of the class order */
+static inline bool sched_class_in_gov_region(const struct sched_class *class)
+{
+	return class >= __sched_class_gov_begin && class < __sched_class_gov_end;
+}
+
 /*
- * Iterate only active classes. SCX can take over all fair tasks or be
- * completely disabled. If the former, skip fair. If the latter, skip SCX.
+ * Iterate only active classes. SCX can take over all SCHED_{NORMAL,BATCH,
+ * IDLE} tasks or be completely disabled. If the former, skip the governors'
+ * region. If the latter, skip SCX. As the whole region is skipped in one
+ * step, the end of a range must not lie inside it.
  */
 static inline const struct sched_class *next_active_class(const struct sched_class *class)
 {
 	class++;
 #ifdef CONFIG_SCHED_CLASS_EXT
-	if (scx_switched_all() && class == &fair_sched_class)
-		class++;
+	if (scx_switched_all() && sched_class_in_gov_region(class))
+		class = __sched_class_gov_end;
 	if (!scx_enabled() && class == &ext_sched_class)
 		class++;
 #endif

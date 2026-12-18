@@ -148,7 +148,9 @@
 /*
  * The order of the sched class addresses are important, as they are
  * used to determine the order of the priority of each sched class in
- * relation to each other.
+ * relation to each other. The classes of the scheduler governors, which
+ * implement SCHED_{NORMAL,BATCH,IDLE}, share one place in that order: the
+ * region between __sched_class_gov_{begin,end}.
  */
 #define SCHED_DATA				\
 	STRUCT_ALIGN();				\
@@ -156,7 +158,9 @@
 	*(__stop_sched_class)			\
 	*(__dl_sched_class)			\
 	*(__rt_sched_class)			\
+	__sched_class_gov_begin = .;		\
 	*(__fair_sched_class)			\
+	__sched_class_gov_end = .;		\
 	*(__ext_sched_class)			\
 	*(__idle_sched_class)			\
 	__sched_class_lowest = .;

@@ -6593,8 +6593,8 @@ bool task_should_scx(int policy)
 	 *
 	 * Must come after scx_switching_all test, which serves as a proxy
 	 * for __scx_switched_all. While __scx_switched_all is set, we must
-	 * return true via the branch above: a fork routed to fair would
-	 * stall because next_active_class() skips fair.
+	 * return true via the branch above: a fork routed to the governor's
+	 * class (fair) would stall because next_active_class() skips it.
 	 *
 	 * This can develop into a deadlock - scx holds scx_enable_mutex across
 	 * kthread_create() in scx_alloc_and_add_sched(); if the new kthread is

@@ -9164,10 +9164,13 @@ void __init sched_init(void)
 	/* Make sure the linker didn't screw up */
 	BUG_ON(!sched_class_above(&stop_sched_class, &dl_sched_class));
 	BUG_ON(!sched_class_above(&dl_sched_class, &rt_sched_class));
-	BUG_ON(!sched_class_above(&rt_sched_class, &fair_sched_class));
-	BUG_ON(!sched_class_above(&fair_sched_class, &idle_sched_class));
+	/* rt is above the governors' region, fair is in it ... */
+	BUG_ON(!sched_class_above(&rt_sched_class, __sched_class_gov_begin));
+	BUG_ON(!sched_class_in_gov_region(&fair_sched_class));
+	/* ... and ext and idle are below it */
+	BUG_ON(sched_class_above(&idle_sched_class, __sched_class_gov_end));
 #ifdef CONFIG_SCHED_CLASS_EXT
-	BUG_ON(!sched_class_above(&fair_sched_class, &ext_sched_class));
+	BUG_ON(sched_class_above(&ext_sched_class, __sched_class_gov_end));
 	BUG_ON(!sched_class_above(&ext_sched_class, &idle_sched_class));
 #endif
 
