@@ -9194,6 +9194,9 @@ void __init sched_init(void)
 	/* rt is above the governors' region, fair is in it ... */
 	BUG_ON(!sched_class_above(&rt_sched_class, __sched_class_gov_begin));
 	BUG_ON(!sched_class_in_gov_region(&fair_sched_class));
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+	BUG_ON(!sched_class_in_gov_region(&desktop_sched_class));
+#endif
 	/* ... and ext and idle are below it */
 	BUG_ON(sched_class_above(&idle_sched_class, __sched_class_gov_end));
 #ifdef CONFIG_SCHED_CLASS_EXT

@@ -3438,6 +3438,9 @@ extern const struct sched_class stop_sched_class;
 extern const struct sched_class dl_sched_class;
 extern const struct sched_class rt_sched_class;
 extern const struct sched_class fair_sched_class;
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+extern const struct sched_class desktop_sched_class;
+#endif
 extern const struct sched_class idle_sched_class;
 
 /*
@@ -3467,14 +3470,25 @@ static inline bool sched_class_in_gov_region(const struct sched_class *class)
 }
 
 /*
- * Iterate only active classes. SCX can take over all SCHED_{NORMAL,BATCH,
- * IDLE} tasks or be completely disabled. If the former, skip the governors'
- * region. If the latter, skip SCX. As the whole region is skipped in one
- * step, the end of a range must not lie inside it.
+ * Iterate only active classes. Of the governors' classes only the active
+ * governor's has tasks, so skip the others. SCX can take over all
+ * SCHED_{NORMAL,BATCH,IDLE} tasks or be completely disabled. If the former,
+ * skip the governors' region. If the latter, skip SCX. As the region is
+ * skipped in steps that do not stop at every class in it, a range must
+ * neither start at an inactive governor's class nor end inside the region.
  */
 static inline const struct sched_class *next_active_class(const struct sched_class *class)
 {
 	class++;
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+	if (sched_class_in_gov_region(class) && class != sched_gov_class()) {
+		/* Above it: the class order is the address order */
+		if (class < sched_gov_class())
+			class = sched_gov_class();
+		else
+			class = __sched_class_gov_end;
+	}
+#endif
 #ifdef CONFIG_SCHED_CLASS_EXT
 	if (scx_switched_all() && sched_class_in_gov_region(class))
 		class = __sched_class_gov_end;

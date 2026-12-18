@@ -25245,6 +25245,7 @@ M:	Steven Rostedt <rostedt@goodmis.org>
 L:	linux-kernel@vger.kernel.org
 S:	Maintained
 F:	Documentation/scheduler/sched-governors.rst
+F:	kernel/sched/desktop.c
 F:	kernel/sched/gov_ops.h
 F:	kernel/sched/governor.c
 
