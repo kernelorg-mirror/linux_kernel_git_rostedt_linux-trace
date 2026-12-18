@@ -4780,6 +4780,7 @@ int wake_up_state(struct task_struct *p, unsigned int state)
 #if defined(CONFIG_SCHED_GOVERNORS) && defined(CONFIG_FAIR_GROUP_SCHED)
 /* See sched.h */
 atomic_t sched_gov_tgs;
+atomic_t sched_gov_tgs_unlinking;
 DECLARE_RWSEM(sched_gov_tg_rwsem);
 #endif
 
@@ -9684,6 +9685,46 @@ err:
 	return ERR_PTR(-ENOMEM);
 }
 
+#if defined(CONFIG_SCHED_GOVERNORS) && defined(CONFIG_SCHED_AUTOGROUP)
+/*
+ * sched_free_group() for a group of a governor switch, uncounted, leaving
+ * tg->autogroup alone. The caller has unlinked any redirected RT state.
+ */
+void sched_gov_free_group(struct task_group *tg)
+{
+	sched_gov_free_tg(tg);
+	free_rt_sched_group(tg);
+	kmem_cache_free(task_group_cache, tg);
+}
+
+/*
+ * sched_create_group() under the root group for a governor switch, which
+ * rebuilds the live autogroups: with @gov's op, as @gov is not the active
+ * governor yet, and without counting the group in sched_gov_tgs, as it is
+ * to replace a live autogroup's (see there). Its teardown uses @gov's ops.
+ */
+struct task_group *sched_gov_create_group(const struct sched_governor *gov)
+{
+	struct task_group *tg;
+
+	tg = kmem_cache_alloc(task_group_cache, GFP_KERNEL | __GFP_ZERO);
+	if (!tg)
+		return NULL;
+
+	tg->gov = gov;
+	if (!gov->ops.alloc_tg(tg, &root_task_group) ||
+	    !alloc_rt_sched_group(tg, &root_task_group)) {
+		sched_gov_free_group(tg);
+		return NULL;
+	}
+
+	scx_tg_init(tg);
+	alloc_uclamp_sched_group(tg, &root_task_group);
+
+	return tg;
+}
+#endif
+
 void sched_online_group(struct task_group *tg, struct task_group *parent)
 {
 	unsigned long flags;
@@ -9732,10 +9773,13 @@ void sched_release_group(struct task_group *tg)
 	 * sched_unregister_group() which is guarantied to get called only after the
 	 * current RCU grace period has expired.
 	 */
+	/* A governor switch must not find it halfway off the lists */
+	sched_gov_tg_unlink_begin();
 	spin_lock_irqsave(&task_group_lock, flags);
 	list_del_rcu(&tg->list);
 	list_del_rcu(&tg->siblings);
 	spin_unlock_irqrestore(&task_group_lock, flags);
+	sched_gov_tg_unlink_end();
 
 	/* Dying, so no longer in the way of a governor switch */
 	sched_gov_tg_uncount(tg);

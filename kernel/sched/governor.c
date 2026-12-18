@@ -69,15 +69,13 @@ static void sched_gov_call_ops(const struct sched_governor *gov)
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
 /*
- * Whether a live task group other than the root exists; exact with every
- * CPU stopped. sched_gov_tgs counts all the groups but the live autogroups
- * and the dying groups; the live autogroups are on the task_groups list
- * after the root.
+ * Whether a task group in the way of a switch exists: a live one other
+ * than the root and the live autogroups, which a switch rebuilds. Only
+ * fair groups hold governor state. Exact with every CPU stopped.
  */
 static bool sched_gov_tgs_exist(void)
 {
-	return sched_gov_tgs_in_the_way() ||
-	       READ_ONCE(root_task_group.list.next) != &task_groups;
+	return sched_gov_tgs_in_the_way();
 }
 
 /*
@@ -125,6 +123,8 @@ static void sched_gov_init_switched_task(struct task_struct *p,
 					 const struct sched_governor *new,
 					 bool woken)
 {
+	/* Before set_task_rq(), which finds the group's runqueues */
+	autogroup_switch_task(p);
 	new->ops.init_task(p);
 	new->ops.init_task_fork(p);
 	set_task_rq(p, task_cpu(p));
@@ -198,12 +198,16 @@ static int sched_gov_switch_stopped(void *data)
 
 	if (sched_gov_tgs_exist())
 		return -EBUSY;
+	/* An autogroup dropped its last reference before it was prepared */
+	if (!autogroup_switch_ready())
+		return -EAGAIN;
 	/* Forks between sched_fork() and sched_post_fork() are not listed */
 	if (sched_gov_forks_in_progress())
 		return -EAGAIN;
 
 	WRITE_ONCE(sched_gov_cur, new);
 	WRITE_ONCE(sched_gov_cur_class, new->class);
+	autogroup_switch_graft();
 
 	list_for_each_entry(pos, &sched_tasks, node) {
 		if (pos->cursor)
@@ -278,9 +282,11 @@ static void sched_gov_fork_gate_open(void)
  * Every task's governor state is reset, as for a new task, with its user
  * set parameters (nice, slice, ...) applied again; this holds for a switch
  * to the active governor too. The governors' per-CPU state is not reset.
- * Fails with -EBUSY while a task group other than the root exists, or if
- * forks already in progress, or kernel threads' forks, never stop long
- * enough. New user forks wait while it tries.
+ * Live autogroups get new task groups, for @gov. Fails with -EBUSY while
+ * a task group other than the root and the autogroups exists, if forks
+ * already in progress, or kernel threads' forks, never stop long enough,
+ * or if autogroups keep changing, and with -ENOMEM. New user forks wait
+ * while it tries.
  */
 static int sched_gov_switch(const struct sched_governor *gov)
 {
@@ -312,9 +318,19 @@ static int sched_gov_switch(const struct sched_governor *gov)
 			ret = -EAGAIN;
 			continue;
 		}
+		/* Each live autogroup gets a group for @gov, before the stop */
+		ret = autogroup_switch_prepare(gov);
+		if (ret)
+			break;
 		ret = stop_machine(sched_gov_switch_stopped, (void *)gov, NULL);
+		if (!ret)
+			break;
+		autogroup_switch_finish(false);
 	} while (ret == -EAGAIN && ++tries < SCHED_GOV_SWITCH_TRIES);
 	sched_gov_fork_gate_open();
+	/* Forks need not wait for the old autogroups' groups to be freed */
+	if (!ret)
+		autogroup_switch_finish(true);
 	sched_gov_call_ops(sched_gov_cur);
 unlock:
 	sched_gov_tg_write_unlock();
@@ -322,7 +338,8 @@ unlock:
 	scx_enable_unlock();
 
 	if (ret == -EAGAIN) {
-		pr_info("sched: governor switch to %s: forks kept running\n", gov->name);
+		pr_info("sched: governor switch to %s: forks or autogroups kept changing\n",
+			gov->name);
 		ret = -EBUSY;
 	} else if (ret == -EBUSY) {
 		pr_info("sched: governor switch to %s: task groups exist\n", gov->name);
