@@ -47,15 +47,24 @@ static const unsigned int desktop_prio_ratios[NICE_WIDTH] = {
  */
 #define DESKTOP_IDLE_KEY	(0xfULL << 60)
 
-static inline u64 desktop_slice_ns(void)
+/*
+ * The slice a task gets: rr_interval, or the slice it asked for with
+ * sched_setattr(), within the bounds fair puts on one. The deadline offset
+ * scales with it, so a task asking for a shorter slice gets an earlier
+ * deadline, for lower latency, but shorter turns.
+ */
+static inline u64 desktop_task_slice(struct task_struct *p)
 {
+	if (p->req_slice)
+		return clamp_t(u64, p->req_slice, NSEC_PER_MSEC / 10,
+			       NSEC_PER_MSEC * 100);
 	return (u64)desktop_rr_interval * NSEC_PER_MSEC;
 }
 
 static inline u64 desktop_deadline_diff(struct task_struct *p)
 {
 	return desktop_prio_ratios[PRIO_TO_NICE(p->static_prio) - MIN_NICE] *
-	       desktop_slice_ns() / 128;
+	       desktop_task_slice(p) / 128;
 }
 
 /*
@@ -83,8 +92,9 @@ static void update_niffies(struct rq *rq)
 /* Refill @p's time slice and set its deadline from now, see update_niffies() */
 static void desktop_slice_expired(struct rq *rq, struct task_struct *p)
 {
-	p->dt.time_slice = desktop_slice_ns();
-	p->dt.deadline = rq->dt.niffies + desktop_deadline_diff(p);
+	p->dt.time_slice = desktop_task_slice(p);
+	p->dt.deadline_diff = desktop_deadline_diff(p);
+	p->dt.deadline = rq->dt.niffies + p->dt.deadline_diff;
 }
 
 /*
@@ -121,9 +131,12 @@ static inline void update_best_key(struct rq *rq)
 
 static void __enqueue_desktop(struct rq *rq, struct task_struct *p)
 {
-	/* The low bits of the clock make a good enough random seed */
+	/*
+	 * The low bits of the clock make a good enough random seed; it need
+	 * not be up to date.
+	 */
 	skiplist_insert(&rq->dt.queue, &p->dt.node, desktop_key(p),
-			rq_clock(rq) >> 10);
+			rq->clock >> 10);
 	update_best_key(rq);
 }
 
@@ -565,6 +578,128 @@ static void task_tick_desktop(struct rq *rq, struct task_struct *curr, int queue
 		resched_curr(rq);
 }
 
+/*
+ * As MuQSS's default yield: give way only to an earlier deadline. The
+ * schedule() that follows does that, as pick_task_desktop() keeps the
+ * yielding task running if its deadline is still the earliest.
+ */
+static void yield_task_desktop(struct rq *rq)
+{
+}
+
+/*
+ * Give @p, on its own CPU, the yielding task's deadline if it is earlier,
+ * and give the yielding task a new slice and a later deadline. Both rqs
+ * are locked.
+ */
+static bool yield_to_task_desktop(struct rq *rq, struct task_struct *p)
+{
+	struct task_struct *curr = rq->donor;
+	struct rq *p_rq = task_rq(p);
+
+	if (!task_on_rq_queued(p))
+		return false;
+
+	update_rq_clock(rq);
+	update_curr_desktop(rq);
+	update_niffies(rq);
+
+	if (p->dt.deadline > curr->dt.deadline) {
+		bool queued = skiplist_node_queued(&p->dt.node);
+
+		if (queued)
+			__dequeue_desktop(p_rq, p);
+		p->dt.deadline = curr->dt.deadline;
+		if (queued)
+			__enqueue_desktop(p_rq, p);
+	}
+	desktop_slice_expired(rq, curr);
+
+	return true;
+}
+
+/*
+ * A nice value changed: move the deadline by the change in its offset, as
+ * MuQSS does in adjust_deadline(), so that the task neither keeps the
+ * deadline of its old nice value until its slice runs out nor loses its
+ * place. Called with @p off the queue.
+ */
+static void reweight_task_desktop(struct rq *rq, struct task_struct *p)
+{
+	u64 diff = desktop_deadline_diff(p);
+
+	p->dt.deadline += diff - p->dt.deadline_diff;
+	p->dt.deadline_diff = diff;
+}
+
+static void prio_changed_desktop(struct rq *rq, struct task_struct *p, u64 oldprio)
+{
+	if (!task_on_rq_queued(p))
+		return;
+
+	if (task_current_donor(rq, p)) {
+		if (p->prio > oldprio)
+			resched_curr(rq);
+	} else {
+		wakeup_preempt_desktop(rq, p, 0);
+	}
+}
+
+/*
+ * From another class, for example a real-time task deboosted: it keeps the
+ * deadline it had, so one that has waited long goes first, as a task that
+ * has slept long does.
+ */
+static void switched_to_desktop(struct rq *rq, struct task_struct *p)
+{
+	if (task_on_rq_queued(p) && !task_current_donor(rq, p))
+		wakeup_preempt_desktop(rq, p, 0);
+}
+
+/*
+ * As MuQSS: a child shares its parent's slice, and its deadline, so the
+ * slices pending on the system do not grow with forks. If the parent has
+ * too little left to share, it is rescheduled, and the child gets a slice
+ * and deadline of its own. A child of a task in another class gets one too.
+ */
+static void task_fork_desktop(struct task_struct *p)
+{
+	struct task_struct *parent = current;
+	struct rq *rq = this_rq();
+	struct rq_flags rf;
+
+	rq_lock(rq, &rf);
+	update_rq_clock(rq);
+	update_niffies(rq);
+
+	if (parent->sched_class == &desktop_sched_class &&
+	    task_current_donor(rq, parent)) {
+		update_curr_desktop(rq);
+		parent->dt.time_slice /= 2;
+		/*
+		 * Not rescheduled here, in the middle of the fork, which a
+		 * governor switch waits for: wakeup_preempt_desktop() does it
+		 * when the child is woken here, and the child runs first.
+		 */
+		if (parent->dt.time_slice < DESKTOP_RESCHED_NS) {
+			desktop_slice_expired(rq, p);
+		} else {
+			p->dt.time_slice = parent->dt.time_slice;
+			p->dt.deadline = parent->dt.deadline;
+			p->dt.deadline_diff = parent->dt.deadline_diff;
+		}
+	} else {
+		desktop_slice_expired(rq, p);
+	}
+
+	rq_unlock(rq, &rf);
+}
+
+static unsigned int get_rr_interval_desktop(struct rq *rq, struct task_struct *p)
+{
+	return NS_TO_JIFFIES(desktop_task_slice(p));
+}
+
 void __init init_desktop_rq(struct rq *rq)
 {
 	zalloc_cpumask_var_node(&per_cpu(desktop_select_mask, cpu_of(rq)),
@@ -577,6 +712,8 @@ void __init init_desktop_rq(struct rq *rq)
 DEFINE_SCHED_CLASS(desktop) = {
 	.enqueue_task		= enqueue_task_desktop,
 	.dequeue_task		= dequeue_task_desktop,
+	.yield_task		= yield_task_desktop,
+	.yield_to_task		= yield_to_task_desktop,
 	.wakeup_preempt		= wakeup_preempt_desktop,
 	.pick_task		= pick_task_desktop,
 	.put_prev_task		= put_prev_task_desktop,
@@ -585,5 +722,10 @@ DEFINE_SCHED_CLASS(desktop) = {
 	.select_task_rq		= select_task_rq_desktop,
 	.set_cpus_allowed	= set_cpus_allowed_common,
 	.rq_offline		= rq_offline_desktop,
+	.task_fork		= task_fork_desktop,
+	.reweight_task		= reweight_task_desktop,
+	.prio_changed		= prio_changed_desktop,
+	.switched_to		= switched_to_desktop,
+	.get_rr_interval	= get_rr_interval_desktop,
 	.update_curr		= update_curr_desktop,
 };
