@@ -235,6 +235,9 @@ config SCHED_GOV_DESKTOP
 	  with a periodic load balancer. It favours latency over
 	  throughput, and has no group scheduling.
 
+	  Select it at run time through /sys/kernel/debug/sched/governors,
+	  or at boot with sched_governor=desktop.
+
 	  If unsure, say N.
 
 choice

@@ -50,7 +50,8 @@ Notes:
    can change based on steal time. Without the driver, preferred CPUs is
    same as active CPUs.
 
-2. This feature works for the FAIR class only.
+2. This feature works for the SCHED_OTHER class of the scheduler governor
+   (fair or desktop, see sched-governors.rst).
 
 3. A pinned task, which can't be moved to preferred CPUs will continue
    to run based on its affinity. But no load balancing happens if it is affined
