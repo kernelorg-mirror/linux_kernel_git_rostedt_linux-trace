@@ -5276,6 +5276,14 @@ struct sched_governor {
 	 * class->switched_to() expects a task coming from another class.
 	 */
 	void				(*init_task_switch)(struct task_struct *p);
+	/*
+	 * Optional: called when a switch makes this governor the active one,
+	 * with every online CPU stopped, and so none of them idle, before its
+	 * tasks are moved to it. Offline CPUs stay idle. For state the
+	 * governor keeps outside of tasks and task groups, which its ops did
+	 * not keep up while it was not active.
+	 */
+	void				(*activate)(void);
 };
 
 struct dentry;

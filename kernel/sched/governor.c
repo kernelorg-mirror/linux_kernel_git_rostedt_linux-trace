@@ -224,6 +224,8 @@ static int sched_gov_switch_stopped(void *data)
 	WRITE_ONCE(sched_gov_cur, new);
 	WRITE_ONCE(sched_gov_cur_class, new->class);
 	WRITE_ONCE(sched_gov_seq, sched_gov_seq + 1);
+	if (new->activate)
+		new->activate();
 	autogroup_switch_graft();
 
 	list_for_each_entry(pos, &sched_tasks, node) {
