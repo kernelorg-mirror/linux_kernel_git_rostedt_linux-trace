@@ -15498,6 +15498,42 @@ void init_fair_task_new(struct task_struct *p)
 	post_init_entity_util_avg(p);
 }
 
+#ifdef CONFIG_SCHED_GOVERNORS
+/*
+ * The last step of re-initialising @p for a switch to the server governor,
+ * after init_fair_task(), init_fair_task_fork() and set_task_rq(), with
+ * @p's rq locked. @p is not attached to a cfs_rq, nor in one if it is
+ * queued: a switch takes it out of its class around this.
+ *
+ * A runnable @p, queued or waking, is estimated as a new task: utilisation
+ * from post_init_entity_util_avg(), and the full load
+ * init_entity_runnable_average() gave it, with a load_sum to match, as
+ * switching_to_fair() recomputes load_avg from it. A sleeping @p starts
+ * from nothing, as after a long sleep: estimating every sleeper at once
+ * would make every CPU look fully busy until the estimates decay.
+ *
+ * Leave @p detached but up to date, as switched_from_fair() does:
+ * switched_to_fair() attaches it, now if it is in the fair class, or
+ * whenever it comes into it. With last_update_time left at 0 the enqueue
+ * would attach it a first time, and switched_to_fair() a second.
+ */
+void init_fair_task_switch(struct task_struct *p)
+{
+	struct sched_entity *se = &p->se;
+	struct sched_avg *sa = &se->avg;
+
+	lockdep_assert_rq_held(task_rq(p));
+
+	if (task_on_rq_queued(p) || READ_ONCE(p->__state) == TASK_WAKING) {
+		post_init_entity_util_avg(p);
+		sa->load_sum = get_pelt_divider(sa);
+	} else {
+		sa->load_avg = 0;
+	}
+	sa->last_update_time = cfs_rq_clock_pelt(cfs_rq_of(se));
+}
+#endif /* CONFIG_SCHED_GOVERNORS */
+
 /*
  * called on fork with the child task as argument from the parent's context
  *  - child not yet on the tasklist
