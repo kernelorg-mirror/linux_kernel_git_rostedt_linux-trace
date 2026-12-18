@@ -1820,6 +1820,10 @@ struct rq {
 
 	struct sched_avg	avg_rt;
 	struct sched_avg	avg_dl;
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+	/* The desktop governor's running time; it tracks no task's own */
+	struct sched_avg	avg_gov;
+#endif
 #ifdef CONFIG_HAVE_SCHED_AVG_IRQ
 	struct sched_avg	avg_irq;
 #endif
@@ -3492,6 +3496,8 @@ extern const struct sched_class desktop_sched_class;
 extern void init_desktop_rq(struct rq *rq);
 extern void update_idle_desktop(struct rq *rq, bool idle);
 extern void desktop_activate(void);
+extern void desktop_balance_trigger(struct rq *rq);
+extern unsigned long cpu_util_desktop(int cpu);
 #endif
 extern const struct sched_class idle_sched_class;
 
