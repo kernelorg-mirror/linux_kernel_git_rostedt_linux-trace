@@ -6809,6 +6809,7 @@ Kernel parameters
 			SCHED_IDLE tasks, during boot. The governors built in
 			are listed in /sys/kernel/debug/sched/governors.
 			An unknown name keeps the default governor.
+			See Documentation/scheduler/sched-governors.rst.
 			Format: <string>
 			Depends on CONFIG_SCHED_GOVERNORS.
 
