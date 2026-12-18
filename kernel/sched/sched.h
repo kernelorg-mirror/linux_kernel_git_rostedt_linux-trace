@@ -120,7 +120,8 @@ struct cpuidle_state;
  * from any context through sched_gov_call_debug(), which disables
  * preemption itself when there can be a switch. The task group ops are
  * called preemptible through sched_gov_call_tg(): a switch is kept out of
- * them by the count of task groups and sched_gov_tg_rwsem.
+ * them by the count of task groups and sched_gov_tg_rwsem, but for the
+ * teardown ops, which call the governor the group was allocated by.
  */
 /* The server governor: EEVDF, in fair_sched_class */
 #define sched_gov_server_class				fair_sched_class
@@ -182,55 +183,34 @@ extern int sched_gov_fork_wait(void);
 #if defined(CONFIG_SCHED_GOVERNORS) && defined(CONFIG_FAIR_GROUP_SCHED)
 /*
  * Task groups and governor switches. A group's per-CPU state belongs to the
- * governor that allocated it, and its ops (alloc, online, set shares, ...,
- * unregister, free) run preemptible or from RCU callbacks, so a switch can
- * neither carry a group across nor preempt one of its ops. A switch refuses
- * to run while any cgroup task group exists, alive or dying, and rebuilds
- * live autogroups for the new governor instead. So:
+ * governor that allocated it, which tg->gov records. A dying group is torn
+ * down (unregister, free, from RCU callbacks) with that governor's ops,
+ * whichever governor is active by then, so it is no concern of a switch.
+ * The ops of a live group (alloc, online, set shares, set idle, set
+ * bandwidth) run preemptible through the active governor, so a switch can
+ * neither carry a live group across nor preempt one of its ops. A switch
+ * refuses to run while any live cgroup task group exists, and rebuilds live
+ * autogroups for the new governor instead. So:
  *
  *  - sched_gov_tgs counts the task groups in the way of a switch. Every
- *    group but the root adds one from sched_create_group() to the end of
- *    sched_free_group(), except while it is a live autogroup: from
- *    autogroup_create() bringing it live to autogroup_destroy() starting
- *    its teardown. A dying group stays counted until its last RCU callback
- *    has run. One counter, so one read gives an exact answer.
+ *    group but the root adds one in sched_create_group(), before its
+ *    governor is read, and drops it once (sched_gov_tg_uncount()): when it
+ *    goes live as an autogroup in autogroup_create(), when it is unlinked
+ *    in sched_release_group(), or when it is freed without having been
+ *    either. One counter, so one read gives an exact answer.
  *  - sched_gov_tg_rwsem is held for reading while an autogroup is created
  *    and while its nice value is set, and for writing by a switch, so that
  *    no op on a live autogroup runs during a switch.
  *
- * A "live" autogroup may already have dropped its last reference, with
- * autogroup_destroy() about to run; the switch rebuilds it all the same,
- * and its unregister and free then run under the new governor. So the
- * switch must not take references to the autogroups it rebuilds.
- *
- * With the rwsem write-held, a dying autogroup still counts until its
- * unregister and then its free have run, two call_rcu() stages; the switch
- * waits for them with rcu_barrier() twice, and checks the count with every
- * CPU stopped. If it is still not zero, a cgroup task group exists (or an
- * autogroup started dying in the meantime): the switch fails with -EBUSY.
+ * With the rwsem write-held, the switch checks the count with every CPU
+ * stopped. If it is not zero, a cgroup task group exists, or is being
+ * created: the switch fails with -EBUSY.
  */
 extern atomic_t sched_gov_tgs;
 extern struct rw_semaphore sched_gov_tg_rwsem;
 
-static inline void sched_gov_tg_created(void)
-{
-	atomic_inc(&sched_gov_tgs);
-}
-
-static inline void sched_gov_tg_freed(void)
-{
-	atomic_dec(&sched_gov_tgs);
-}
-
-static inline void sched_gov_autogroup_live(void)
-{
-	atomic_dec(&sched_gov_tgs);
-}
-
-static inline void sched_gov_autogroup_dying(void)
-{
-	atomic_inc(&sched_gov_tgs);
-}
+extern void sched_gov_tg_created(struct task_group *tg);
+extern void sched_gov_tg_uncount(struct task_group *tg);
 
 static inline void sched_gov_tg_read_lock(void)
 {
@@ -262,10 +242,8 @@ static inline int sched_gov_tgs_in_the_way(void)
 	return atomic_read(&sched_gov_tgs);
 }
 #else
-static inline void sched_gov_tg_created(void) { }
-static inline void sched_gov_tg_freed(void) { }
-static inline void sched_gov_autogroup_live(void) { }
-static inline void sched_gov_autogroup_dying(void) { }
+static inline void sched_gov_tg_created(struct task_group *tg) { }
+static inline void sched_gov_tg_uncount(struct task_group *tg) { }
 static inline void sched_gov_tg_read_lock(void) { }
 static inline void sched_gov_tg_read_unlock(void) { }
 static inline void sched_gov_tg_write_lock(void) { }
@@ -781,6 +759,12 @@ struct task_group {
 	struct autogroup	*autogroup;
 #endif
 
+#if defined(CONFIG_SCHED_GOVERNORS) && defined(CONFIG_FAIR_GROUP_SCHED)
+	/* The governor that allocated the group's state, see sched_gov_tgs */
+	const struct sched_governor	*gov;
+	bool			gov_counted;
+#endif
+
 	struct cfs_bandwidth	cfs_bandwidth;
 
 #ifdef CONFIG_UCLAMP_TASK_GROUP
@@ -832,7 +816,8 @@ extern int sched_group_set_idle_fair(struct task_group *tg, long idle);
  * The task group ops are called preemptible, or from RCU callbacks (also
  * preemptible on PREEMPT_RT), never on the root group. A switch is kept out
  * of an op on a live autogroup by sched_gov_tg_rwsem, and out of one on any
- * other group by that group being counted in sched_gov_tgs. With lockdep,
+ * other live group by that group being counted in sched_gov_tgs; a dying
+ * group is torn down by the governor it was allocated by. With lockdep,
  * sched_gov_check_tg() checks the root group is not passed, and that the
  * rwsem is held for a live autogroup.
  */
@@ -868,9 +853,12 @@ DECLARE_SCHED_GOV_OP(set_idle);
  * online_tg	 sched_online_group(): the group is on the task_groups list;
  *		 attach the per-CPU state to the runqueues.
  * unregister_tg sched_unregister_group(), an RCU grace period after the
- *		 group was unlinked: detach it from the runqueues. Also called
- *		 for a group that was never onlined, when cgroup creation fails
- *		 after css_alloc, from the css_free work.
+ *		 group was unlinked: detach it from the runqueues, and stop
+ *		 whatever the governor does with it on its own (timers, load
+ *		 tracking), which may go on until then even after a switch to
+ *		 another governor. Also called for a group that was never
+ *		 onlined, when cgroup creation fails after css_alloc, from the
+ *		 css_free work.
  * free_tg	 sched_free_group(), another grace period later, or on a
  *		 failure in sched_create_group(): free it.
  * set_shares	 cpu.weight, cpu.shares, autogroup nice: set its weight.
@@ -891,6 +879,11 @@ static __always_inline void sched_gov_online_tg(struct task_group *tg)
 	sched_gov_call_tg(tg, online_tg, tg);
 }
 
+#ifdef CONFIG_SCHED_GOVERNORS
+/* With the governor that allocated the group's state, see sched_gov_tgs */
+extern void sched_gov_unregister_tg(struct task_group *tg);
+extern void sched_gov_free_tg(struct task_group *tg);
+#else
 static __always_inline void sched_gov_unregister_tg(struct task_group *tg)
 {
 	sched_gov_call_tg(tg, unregister_tg, tg);
@@ -900,6 +893,7 @@ static __always_inline void sched_gov_free_tg(struct task_group *tg)
 {
 	sched_gov_call_tg(tg, free_tg, tg);
 }
+#endif
 
 static __always_inline int sched_gov_set_shares(struct task_group *tg,
 						unsigned long shares)

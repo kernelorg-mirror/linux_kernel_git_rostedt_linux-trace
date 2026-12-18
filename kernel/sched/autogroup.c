@@ -74,9 +74,6 @@ static inline void autogroup_destroy(struct kref *kref)
 {
 	struct autogroup *ag = container_of(kref, struct autogroup, kref);
 
-	/* Its group is in the way of a switch again until sched_free_group() */
-	sched_gov_autogroup_dying();
-
 	autogroup_rt_unlink(ag->tg);
 	sched_release_group(ag->tg);
 	sched_destroy_group(ag->tg);
@@ -130,7 +127,8 @@ static inline struct autogroup *autogroup_create(void)
 	tg->autogroup = ag;
 
 	sched_online_group(tg, &root_task_group);
-	sched_gov_autogroup_live();
+	/* A live autogroup is rebuilt by a switch, not in its way */
+	sched_gov_tg_uncount(tg);
 	sched_gov_tg_read_unlock();
 	return ag;
 

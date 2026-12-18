@@ -69,9 +69,10 @@ static void sched_gov_call_ops(const struct sched_governor *gov)
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
 /*
- * Whether a task group other than the root exists; exact with every CPU
- * stopped. sched_gov_tgs counts all the groups but the live autogroups,
- * which are on the task_groups list after the root.
+ * Whether a live task group other than the root exists; exact with every
+ * CPU stopped. sched_gov_tgs counts all the groups but the live autogroups
+ * and the dying groups; the live autogroups are on the task_groups list
+ * after the root.
  */
 static bool sched_gov_tgs_exist(void)
 {
@@ -79,15 +80,41 @@ static bool sched_gov_tgs_exist(void)
 	       READ_ONCE(root_task_group.list.next) != &task_groups;
 }
 
-/* Wait for the dying autogroups' unregister and free, see sched_gov_tgs */
-static void sched_gov_tgs_drain(void)
+/*
+ * The governor a group is for: the active one, read after the group is
+ * counted, so that no switch can come in between until the group is live
+ * (see sched_gov_tgs).
+ */
+void sched_gov_tg_created(struct task_group *tg)
 {
-	rcu_barrier();
-	rcu_barrier();
+	tg->gov_counted = true;
+	atomic_inc(&sched_gov_tgs);
+	/* Pairs with stop_machine() between the count check and the flip */
+	smp_mb__after_atomic();
+	tg->gov = READ_ONCE(sched_gov_cur);
+}
+
+void sched_gov_tg_uncount(struct task_group *tg)
+{
+	if (tg->gov_counted) {
+		tg->gov_counted = false;
+		atomic_dec(&sched_gov_tgs);
+	}
+}
+
+void sched_gov_unregister_tg(struct task_group *tg)
+{
+	sched_gov_check_tg(tg);
+	tg->gov->ops.unregister_tg(tg);
+}
+
+void sched_gov_free_tg(struct task_group *tg)
+{
+	sched_gov_check_tg(tg);
+	tg->gov->ops.free_tg(tg);
 }
 #else
 static bool sched_gov_tgs_exist(void) { return false; }
-static void sched_gov_tgs_drain(void) { }
 #endif
 
 /*
@@ -262,9 +289,8 @@ static int sched_gov_switch(const struct sched_governor *gov)
 	/* A BPF scheduler being enabled or disabled also changes classes */
 	scx_enable_lock();
 	mutex_lock(&sched_gov_mutex);
-	/* Keep live autogroups as they are, and let dying ones go */
+	/* Keep live autogroups as they are */
 	sched_gov_tg_write_lock();
-	sched_gov_tgs_drain();
 	/* Checked again with every CPU stopped; spare the CPUs a stop for it */
 	if (sched_gov_tgs_exist()) {
 		ret = -EBUSY;

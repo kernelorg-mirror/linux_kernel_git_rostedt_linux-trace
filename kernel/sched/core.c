@@ -9584,8 +9584,9 @@ static void sched_free_group(struct task_group *tg)
 	sched_gov_free_tg(tg);
 	free_rt_sched_group(tg);
 	autogroup_free(tg);
+	/* If it was never linked, nor an autogroup */
+	sched_gov_tg_uncount(tg);
 	kmem_cache_free(task_group_cache, tg);
-	sched_gov_tg_freed();
 }
 
 static void sched_free_group_rcu(struct rcu_head *rcu)
@@ -9614,8 +9615,8 @@ void sched_gov_check_tg(struct task_group *tg)
 	/*
 	 * A live autogroup, which a switch would rebuild. Before alloc_tg
 	 * returns tg->autogroup is not set yet, and once the last reference
-	 * is dropped the group is no longer live: it is counted again from
-	 * autogroup_destroy(), and no op runs on it before then.
+	 * is dropped the group is no longer live: no op runs on it but its
+	 * teardown ops, with the governor that allocated it.
 	 */
 	if (task_group_is_autogroup(tg) && kref_read(&tg->autogroup->kref))
 		lockdep_assert_once(lockdep_is_held(&sched_gov_tg_rwsem));
@@ -9664,8 +9665,8 @@ struct task_group *sched_create_group(struct task_group *parent)
 	if (!tg)
 		return ERR_PTR(-ENOMEM);
 
-	/* Until the end of sched_free_group(), also on the error path below */
-	sched_gov_tg_created();
+	/* Also sets the governor the group is for, so before alloc_tg */
+	sched_gov_tg_created(tg);
 
 	if (!sched_gov_alloc_tg(tg, parent))
 		goto err;
@@ -9735,6 +9736,9 @@ void sched_release_group(struct task_group *tg)
 	list_del_rcu(&tg->list);
 	list_del_rcu(&tg->siblings);
 	spin_unlock_irqrestore(&task_group_lock, flags);
+
+	/* Dying, so no longer in the way of a governor switch */
+	sched_gov_tg_uncount(tg);
 }
 
 static void sched_change_group(struct task_struct *tsk)
