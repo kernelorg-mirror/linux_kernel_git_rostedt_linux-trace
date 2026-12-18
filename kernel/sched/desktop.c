@@ -383,10 +383,102 @@ static void wakeup_preempt_desktop(struct rq *rq, struct task_struct *p, int fla
 		resched_curr(rq);
 }
 
+/* Whether @p, queued on @src, may be moved to @cpu and run there now */
+static bool desktop_can_take(struct rq *src, struct task_struct *p, int cpu)
+{
+	/* Put back on the queue, but not yet switched out */
+	if (task_on_cpu(src, p))
+		return false;
+	if (is_migration_disabled(p) || kthread_is_per_cpu(p))
+		return false;
+	/* Proxy execution would only send it back to its lock's owner */
+	if (task_is_blocked(p))
+		return false;
+	return cpumask_test_cpu(cpu, p->cpus_ptr);
+}
+
+/*
+ * MuQSS's earliest_deadline_task(): rather than balancing load, take the
+ * task with the earliest deadline from any CPU, if it is earlier than
+ * @best_key. A CPU's queue is only looked at if its best key, read
+ * locklessly, is earlier, and only if its lock can be taken without
+ * waiting: @rq stays locked throughout, so nothing seen here changes.
+ * The queue is searched past its first task for one that may run here.
+ * At most one other CPU stays locked, the one with the best task so far.
+ */
+static struct task_struct *desktop_steal(struct rq *rq, u64 best_key)
+{
+	struct task_struct *best = NULL;
+	struct rq *chosen = NULL;
+	int this_cpu = cpu_of(rq);
+	struct rq_flags srf;
+	int cpu;
+
+	/* A CPU going down, or not preferred, takes no more tasks, as in fair */
+	if (!cpu_preferred(this_cpu))
+		return NULL;
+
+	for_each_cpu_wrap(cpu, cpu_online_mask, this_cpu + 1) {
+		struct rq *src = cpu_rq(cpu);
+		struct task_struct *found = NULL;
+		struct skiplist_node *node;
+
+		if (src == rq || READ_ONCE(src->dt.best_key) >= best_key)
+			continue;
+		if (!raw_spin_rq_trylock(src))
+			continue;
+
+		for (node = skiplist_first(&src->dt.queue);
+		     node && node != &src->dt.queue.head && node->key < best_key;
+		     node = node->next[0]) {
+			if (desktop_can_take(src, desktop_task_of(node), this_cpu)) {
+				found = desktop_task_of(node);
+				break;
+			}
+		}
+
+		if (!found) {
+			raw_spin_rq_unlock(src);
+			continue;
+		}
+		if (chosen)
+			raw_spin_rq_unlock(chosen);
+		chosen = src;
+		best = found;
+		best_key = node->key;
+	}
+
+	if (!best)
+		return NULL;
+
+	rq_pin_lock(chosen, &srf);
+	update_rq_clock(chosen);
+	/* Deadlines are in niffies, and the truth can only be the later */
+	update_niffies(chosen);
+	update_niffies(rq);
+	if (chosen->dt.niffies > rq->dt.niffies)
+		rq->dt.niffies = chosen->dt.niffies;
+	else
+		chosen->dt.niffies = rq->dt.niffies;
+	deactivate_task(chosen, best, DEQUEUE_NOCLOCK);
+	set_task_cpu(best, this_cpu);
+	rq_unpin_lock(chosen, &srf);
+	raw_spin_rq_unlock(chosen);
+
+	activate_task(rq, best, ENQUEUE_NOCLOCK);
+	return best;
+}
+
 static struct task_struct *pick_task_desktop(struct rq *rq, struct rq_flags *rf)
 {
 	struct skiplist_node *first = skiplist_first(&rq->dt.queue);
-	struct task_struct *donor = rq->donor;
+	struct task_struct *donor = rq->donor, *p = NULL, *stolen;
+	u64 key = U64_MAX;
+
+	if (first) {
+		p = desktop_task_of(first);
+		key = first->key;
+	}
 
 	/*
 	 * This comes before put_prev_task(), so a running task that is still
@@ -399,14 +491,28 @@ static struct task_struct *pick_task_desktop(struct rq *rq, struct rq_flags *rf)
 		update_curr_desktop(rq);
 		update_niffies(rq);
 		desktop_check_deadline(rq, donor);
-		if (!first || desktop_key(donor) < first->key) {
-			/* Not set_next_task() again: keep its key current */
-			WRITE_ONCE(rq->dt.curr_key, desktop_key(donor));
-			return donor;
+		if (desktop_key(donor) < key) {
+			p = donor;
+			key = desktop_key(donor);
 		}
 	}
 
-	return first ? desktop_task_of(first) : NULL;
+	/*
+	 * Core scheduling picks for the siblings of a core together, and
+	 * needs a pick to change nothing; fair skips its newidle balance
+	 * there too.
+	 */
+	if (!sched_core_enabled(rq)) {
+		stolen = desktop_steal(rq, key);
+		if (stolen)
+			p = stolen;
+	}
+
+	/* Not set_next_task() again: keep its key current */
+	if (p && p == donor)
+		WRITE_ONCE(rq->dt.curr_key, key);
+
+	return p;
 }
 
 static void put_prev_task_desktop(struct rq *rq, struct task_struct *p,
