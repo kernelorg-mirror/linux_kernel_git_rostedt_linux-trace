@@ -100,9 +100,9 @@ struct cpuidle_state;
 /*
  * The governor (the class implementing SCHED_{NORMAL,BATCH,IDLE}) is
  * called from core through sched_gov_<op>() wrappers. Each op is declared
- * with DECLARE_SCHED_GOV_OP(op) and defined with DEFINE_SCHED_GOV_OP(op),
- * and calls sched_gov_default_<op>, which maps it to the default
- * governor chosen in Kconfig.
+ * with DECLARE_SCHED_GOV_OP(op) and listed in gov_ops.h, and calls
+ * sched_gov_default_<op>, which maps it to the default governor chosen in
+ * Kconfig.
  *
  * Without CONFIG_SCHED_GOVERNORS an op is a direct call to that function.
  * With it, an op is a static call named sched_gov_<op> (the symbols are
@@ -156,8 +156,6 @@ struct cpuidle_state;
 #ifdef CONFIG_SCHED_GOVERNORS
 # define DECLARE_SCHED_GOV_OP(op)					\
 	DECLARE_STATIC_CALL(sched_gov_##op, sched_gov_default_##op)
-# define DEFINE_SCHED_GOV_OP(op)					\
-	DEFINE_STATIC_CALL(sched_gov_##op, sched_gov_default_##op)
 # define __sched_gov_op(op)		static_call(sched_gov_##op)
 #else
 # define DECLARE_SCHED_GOV_OP(op)					\
@@ -166,7 +164,6 @@ struct cpuidle_state;
 	{								\
 		return sched_gov_default_##op;				\
 	}
-# define DEFINE_SCHED_GOV_OP(op)
 # define __sched_gov_op(op)		(__sched_gov_##op())
 #endif
 

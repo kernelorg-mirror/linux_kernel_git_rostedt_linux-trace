@@ -968,11 +968,6 @@ static void task_group_path(struct task_group *tg, char *path, int plen)
 }
 #endif
 
-DEFINE_SCHED_GOV_OP(print_sysctl);
-DEFINE_SCHED_GOV_OP(print_cpu);
-DEFINE_SCHED_GOV_OP(print_task_header);
-DEFINE_SCHED_GOV_OP(print_task);
-
 /*
  * The fair class' columns of the runnable task list, and their header.
  * print_fair_task() is called for every task on the CPU, whatever its class,

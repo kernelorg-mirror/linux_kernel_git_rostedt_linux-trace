@@ -217,9 +217,6 @@ static inline int __task_prio(const struct task_struct *p,
 	return MAX_RT_PRIO + MAX_NICE; /* 119, squash the governor's */
 }
 
-DEFINE_SCHED_GOV_OP(core_prio_less);
-DEFINE_SCHED_GOV_OP(core_task_picked);
-
 /*
  * l(a,b)
  * le(a,b) := !l(b,a)
@@ -1471,10 +1468,6 @@ static void nohz_csd_func(void *info)
 	}
 }
 
-DEFINE_SCHED_GOV_OP(nohz_balance_enter_idle);
-DEFINE_SCHED_GOV_OP(nohz_run_idle_balance);
-DEFINE_SCHED_GOV_OP(nohz_balance_exit_idle);
-
 /*
  * Called by the tick code when the CPU enters idle with the tick stopped,
  * so that the governor can account it for idle load balancing.
@@ -1487,10 +1480,6 @@ void nohz_balance_enter_idle(int cpu)
 #endif /* CONFIG_NO_HZ_COMMON */
 
 #ifdef CONFIG_NO_HZ_FULL
-#ifdef CONFIG_CGROUP_SCHED
-DEFINE_SCHED_GOV_OP(task_bw_constrained);
-#endif
-
 static inline bool __need_bw_check(struct rq *rq, struct task_struct *p)
 {
 	if (rq->nr_running != 1)
@@ -2310,9 +2299,6 @@ unsigned long effective_cpu_util(int cpu, unsigned long util_cfs,
 
 	return min(scale, util);
 }
-
-DEFINE_SCHED_GOV_OP(cpu_util);
-DEFINE_SCHED_GOV_OP(cpu_util_boost);
 
 /*
  * Called from preemptible thermal and powercap code. The governor providing
@@ -3534,10 +3520,6 @@ void relax_compatible_cpus_allowed_ptr(struct task_struct *p)
 	ret = __sched_setaffinity(p, &ac);
 	WARN_ON_ONCE(ret);
 }
-
-#ifdef CONFIG_FAIR_GROUP_SCHED
-DEFINE_SCHED_GOV_OP(set_task_rq);
-#endif
 
 #ifdef CONFIG_SMP
 
@@ -4795,9 +4777,6 @@ int wake_up_state(struct task_struct *p, unsigned int state)
 	return try_to_wake_up(p, state, 0);
 }
 
-DEFINE_SCHED_GOV_OP(init_task);
-DEFINE_SCHED_GOV_OP(init_task_fork);
-
 #if defined(CONFIG_SCHED_GOVERNORS) && defined(CONFIG_FAIR_GROUP_SCHED)
 /* See sched.h */
 atomic_t sched_gov_tgs;
@@ -5252,8 +5231,6 @@ u64 to_ratio(u64 period, u64 runtime)
 
 	return div64_u64(runtime << BW_SHIFT, period);
 }
-
-DEFINE_SCHED_GOV_OP(init_task_new);
 
 /*
  * wake_up_new_task - wake up a newly created task for the first time.
@@ -6077,8 +6054,6 @@ static int __init setup_resched_latency_warn_ms(char *str)
 }
 __setup("resched_latency_warn_ms=", setup_resched_latency_warn_ms);
 
-DEFINE_SCHED_GOV_OP(balance_trigger);
-
 /*
  * This function gets called by the timer code, with HZ frequency.
  * We call it with interrupts disabled.
@@ -6452,9 +6427,6 @@ static void prev_balance(struct rq *rq, struct rq_flags *rf)
 			break;
 	}
 }
-
-DEFINE_SCHED_GOV_OP(pick_task);
-DEFINE_SCHED_GOV_OP(update_idle_core);
 
 /*
  * Pick up the highest-prio task:
@@ -9621,13 +9593,6 @@ static void sched_unregister_group(struct task_group *tg)
 }
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
-DEFINE_SCHED_GOV_OP(alloc_tg);
-DEFINE_SCHED_GOV_OP(online_tg);
-DEFINE_SCHED_GOV_OP(unregister_tg);
-DEFINE_SCHED_GOV_OP(free_tg);
-DEFINE_SCHED_GOV_OP(set_shares);
-DEFINE_SCHED_GOV_OP(set_idle);
-
 #ifdef CONFIG_LOCKDEP
 /* See sched_gov_call_tg() */
 void sched_gov_check_tg(struct task_group *tg)
@@ -10150,8 +10115,6 @@ static int tg_set_cfs_bandwidth(struct task_group *tg,
 
 	return 0;
 }
-
-DEFINE_SCHED_GOV_OP(set_bandwidth);
 
 static u64 tg_get_cfs_period(struct task_group *tg)
 {
