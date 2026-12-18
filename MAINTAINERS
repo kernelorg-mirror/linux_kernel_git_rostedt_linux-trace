@@ -25240,6 +25240,14 @@ F:	kernel/fork.c
 F:	kernel/sched/
 F:	tools/sched/
 
+SCHEDULER - GOVERNORS
+M:	Steven Rostedt <rostedt@goodmis.org>
+L:	linux-kernel@vger.kernel.org
+S:	Maintained
+F:	Documentation/scheduler/sched-governors.rst
+F:	kernel/sched/gov_ops.h
+F:	kernel/sched/governor.c
+
 SCHEDULER - SCHED_EXT
 R:	Tejun Heo <tj@kernel.org>
 R:	David Vernet <void@manifault.com>
