@@ -4847,6 +4847,7 @@ static void __sched_fork(u64 clone_flags, struct task_struct *p)
 	p->se.nr_migrations		= 0;
 
 	sched_gov_init_task(p);
+	init_cfs_throttle_work(p);
 
 	WARN_ON_ONCE(p->is_blocked);
 

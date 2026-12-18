@@ -3625,6 +3625,11 @@ extern void init_fair_task(struct task_struct *p);
 extern u64 to_ratio(u64 period, u64 runtime);
 
 extern void init_fair_task_fork(struct task_struct *p);
+#ifdef CONFIG_CFS_BANDWIDTH
+extern void init_cfs_throttle_work(struct task_struct *p);
+#else
+static inline void init_cfs_throttle_work(struct task_struct *p) { }
+#endif
 extern void init_fair_task_new(struct task_struct *p);
 
 DECLARE_SCHED_GOV_OP(init_task);
