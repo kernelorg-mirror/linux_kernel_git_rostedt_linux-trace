@@ -586,6 +586,8 @@ struct sched_desktop_entity {
 	struct skiplist_node		node;
 	/* Virtual deadline, in niffies */
 	u64				deadline;
+	/* How far ahead of niffies it was set */
+	u64				deadline_diff;
 	/* Left of the time slice, in ns */
 	s64				time_slice;
 	/*
