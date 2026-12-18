@@ -133,6 +133,202 @@ static void __dequeue_desktop(struct rq *rq, struct task_struct *p)
 	update_best_key(rq);
 }
 
+/*
+ * The CPUs running their idle task, kept by the update_idle op while the
+ * governor is active and cleared when it becomes active. Read locklessly:
+ * it is a hint for placing woken tasks.
+ */
+static struct cpumask desktop_idle_mask;
+
+void update_idle_desktop(struct rq *rq, bool idle)
+{
+	int cpu = cpu_of(rq);
+
+	if (!idle) {
+		cpumask_clear_cpu(cpu, &desktop_idle_mask);
+		return;
+	}
+
+	rq->dt.idle_jiffy = jiffies;
+	/* A CPU on its way down, or not preferred, takes no more wakeups */
+	if (cpu_preferred(cpu))
+		cpumask_set_cpu(cpu, &desktop_idle_mask);
+}
+
+static void rq_offline_desktop(struct rq *rq)
+{
+	cpumask_clear_cpu(cpu_of(rq), &desktop_idle_mask);
+}
+
+void desktop_activate(void)
+{
+	cpumask_clear(&desktop_idle_mask);
+}
+
+/* How far apart two CPUs are, the closest first */
+enum desktop_locality {
+	DESKTOP_SAME_CPU,
+	DESKTOP_SAME_CORE,	/* SMT siblings */
+	DESKTOP_SAME_CACHE,	/* sharing the last level cache */
+	DESKTOP_SAME_NODE,
+	DESKTOP_OTHER_NODE,
+};
+
+static enum desktop_locality desktop_locality(int a, int b)
+{
+	if (a == b)
+		return DESKTOP_SAME_CPU;
+	if (cpumask_test_cpu(b, topology_sibling_cpumask(a)))
+		return DESKTOP_SAME_CORE;
+	if (cpus_share_cache(a, b))
+		return DESKTOP_SAME_CACHE;
+	if (cpu_to_node(a) == cpu_to_node(b))
+		return DESKTOP_SAME_NODE;
+	return DESKTOP_OTHER_NODE;
+}
+
+/*
+ * The ranking of idle CPUs for a woken task, from MuQSS: the lower the
+ * better. Its own CPU comes first. Then, in order: another thread of its
+ * core; another core sharing its cache, with the cache idle, then busy;
+ * another cache on its node, likewise; then the same with busy SMT
+ * siblings; then other nodes. Of two otherwise equal cores, one with an
+ * idle sibling beats one with no sibling, which on hybrid CPUs prefers the
+ * cores with SMT. Of two equal CPUs, the one that went idle last is
+ * likelier to still run at a high frequency.
+ */
+#define DESKTOP_IDLE_NO_SIBLING		BIT(0)
+#define DESKTOP_IDLE_DIFF_THREAD	BIT(1)
+#define DESKTOP_IDLE_DIFF_CORE		BIT(2)
+#define DESKTOP_IDLE_CACHE_BUSY		BIT(3)
+#define DESKTOP_IDLE_DIFF_CACHE		BIT(4)
+#define DESKTOP_IDLE_THREAD_BUSY	BIT(5)
+#define DESKTOP_IDLE_DIFF_NODE		BIT(6)
+
+static unsigned int desktop_idle_rank(int prev_cpu, int cpu)
+{
+	const struct cpumask *siblings = topology_sibling_cpumask(cpu);
+	struct sched_domain *llc;
+	unsigned int rank = 0;
+
+	switch (desktop_locality(prev_cpu, cpu)) {
+	case DESKTOP_SAME_CPU:
+		return 0;
+	case DESKTOP_SAME_CORE:
+		rank |= DESKTOP_IDLE_DIFF_THREAD;
+		break;
+	case DESKTOP_SAME_CACHE:
+		rank |= DESKTOP_IDLE_DIFF_CORE;
+		break;
+	case DESKTOP_SAME_NODE:
+		rank |= DESKTOP_IDLE_DIFF_CACHE;
+		break;
+	case DESKTOP_OTHER_NODE:
+		rank |= DESKTOP_IDLE_DIFF_NODE;
+		break;
+	}
+
+	llc = rcu_dereference_all(per_cpu(sd_llc, cpu));
+	if (llc && !cpumask_subset(sched_domain_span(llc), &desktop_idle_mask))
+		rank |= DESKTOP_IDLE_CACHE_BUSY;
+
+	if (cpumask_weight(siblings) == 1)
+		rank |= DESKTOP_IDLE_NO_SIBLING;
+	else if (!cpumask_subset(siblings, &desktop_idle_mask))
+		rank |= DESKTOP_IDLE_THREAD_BUSY;
+
+	return rank;
+}
+
+static int desktop_best_idle_cpu(int prev_cpu, const struct cpumask *idle)
+{
+	unsigned int best_rank = UINT_MAX;
+	unsigned long best_idle_jiffy = 0;
+	int cpu, best_cpu = -1;
+
+	if (cpumask_test_cpu(prev_cpu, idle))
+		return prev_cpu;
+
+	for_each_cpu(cpu, idle) {
+		unsigned int rank = desktop_idle_rank(prev_cpu, cpu);
+		unsigned long idle_jiffy = READ_ONCE(cpu_rq(cpu)->dt.idle_jiffy);
+
+		if (rank < best_rank ||
+		    (rank == best_rank && time_after(idle_jiffy, best_idle_jiffy))) {
+			best_cpu = cpu;
+			best_rank = rank;
+			best_idle_jiffy = idle_jiffy;
+		}
+	}
+	return best_cpu;
+}
+
+static DEFINE_PER_CPU(cpumask_var_t, desktop_select_mask);
+
+/*
+ * Where to wake @p, from MuQSS's select_best_cpu() and try_preempt(): an
+ * idle CPU if there is one, the best by desktop_idle_rank(). Otherwise the
+ * closest CPU whose running desktop task has a later deadline than @p, for
+ * @p to preempt it; SCHED_IDLE tasks preempt nothing. Otherwise the least
+ * loaded CPU, the closest of equals. Only preferred CPUs are looked at
+ * (see Documentation/scheduler/sched-paravirt.rst), unless @p may run on
+ * none of them.
+ */
+static int select_task_rq_desktop(struct task_struct *p, int prev_cpu, int wake_flags)
+{
+	struct cpumask *mask = this_cpu_cpumask_var_ptr(desktop_select_mask);
+	enum desktop_locality best_loc = DESKTOP_OTHER_NODE + 1;
+	unsigned int best_load = UINT_MAX;
+	u64 key = desktop_key(p), best_key = 0;
+	int cpu, preempt_cpu = -1, load_cpu = -1;
+	bool can_preempt = !task_has_idle_policy(p);
+	const struct cpumask *cpus = cpu_preferred_mask;
+
+	if (IS_ENABLED(CONFIG_PREFERRED_CPU) &&
+	    !cpumask_intersects(p->cpus_ptr, cpus))
+		cpus = cpu_active_mask;
+
+	guard(rcu)();
+
+	if (cpumask_and(mask, p->cpus_ptr, &desktop_idle_mask) &&
+	    cpumask_and(mask, mask, cpus)) {
+		cpu = desktop_best_idle_cpu(prev_cpu, mask);
+		if (cpu >= 0)
+			return cpu;
+	}
+
+	/* Not worth moving a running task to preempt another, on exec */
+	if (wake_flags & WF_EXEC)
+		return prev_cpu;
+
+	for_each_cpu_and(cpu, p->cpus_ptr, cpus) {
+		struct rq *rq = cpu_rq(cpu);
+		enum desktop_locality loc = desktop_locality(prev_cpu, cpu);
+		u64 curr_key = READ_ONCE(rq->dt.curr_key);
+		unsigned int load = READ_ONCE(rq->nr_running);
+
+		if (can_preempt && curr_key > key &&
+		    (loc < best_loc || (loc == best_loc && curr_key > best_key))) {
+			preempt_cpu = cpu;
+			best_loc = loc;
+			best_key = curr_key;
+		}
+		if (preempt_cpu < 0 &&
+		    (load < best_load ||
+		     (load == best_load &&
+		      loc < desktop_locality(prev_cpu, load_cpu)))) {
+			load_cpu = cpu;
+			best_load = load;
+		}
+	}
+
+	if (preempt_cpu >= 0)
+		return preempt_cpu;
+	if (load_cpu >= 0)
+		return load_cpu;
+	return prev_cpu;
+}
+
 static void update_curr_desktop(struct rq *rq)
 {
 	struct task_struct *curr = rq->donor;
@@ -176,7 +372,9 @@ static void wakeup_preempt_desktop(struct rq *rq, struct task_struct *p, int fla
 {
 	struct task_struct *donor = rq->donor;
 
-	if (donor->sched_class != &desktop_sched_class)
+	/* A task of a higher class: wakeup_preempt() rescheduled already */
+	if (p->sched_class != &desktop_sched_class ||
+	    donor->sched_class != &desktop_sched_class)
 		return;
 
 	update_curr_desktop(rq);
@@ -201,8 +399,11 @@ static struct task_struct *pick_task_desktop(struct rq *rq, struct rq_flags *rf)
 		update_curr_desktop(rq);
 		update_niffies(rq);
 		desktop_check_deadline(rq, donor);
-		if (!first || desktop_key(donor) < first->key)
+		if (!first || desktop_key(donor) < first->key) {
+			/* Not set_next_task() again: keep its key current */
+			WRITE_ONCE(rq->dt.curr_key, desktop_key(donor));
 			return donor;
+		}
 	}
 
 	return first ? desktop_task_of(first) : NULL;
@@ -212,6 +413,7 @@ static void put_prev_task_desktop(struct rq *rq, struct task_struct *p,
 				  struct task_struct *next)
 {
 	update_curr_desktop(rq);
+	WRITE_ONCE(rq->dt.curr_key, 0);
 	/* Not if dequeued with DEQUEUE_SAVE, to be enqueued again */
 	if (p->dt.on_rq) {
 		update_niffies(rq);
@@ -230,6 +432,7 @@ static void set_next_task_desktop(struct rq *rq, struct task_struct *p,
 	if (skiplist_node_queued(&p->dt.node))
 		__dequeue_desktop(rq, p);
 	p->se.exec_start = rq_clock_task(rq);
+	WRITE_ONCE(rq->dt.curr_key, desktop_key(p));
 
 	/*
 	 * The tick is the only thing that ends a slice. A task that starts
@@ -258,6 +461,8 @@ static void task_tick_desktop(struct rq *rq, struct task_struct *curr, int queue
 
 void __init init_desktop_rq(struct rq *rq)
 {
+	zalloc_cpumask_var_node(&per_cpu(desktop_select_mask, cpu_of(rq)),
+				GFP_KERNEL, cpu_to_node(cpu_of(rq)));
 	skiplist_init(&rq->dt.queue);
 	rq->dt.best_key = U64_MAX;
 	rq->dt.last_jiffy = jiffies;
@@ -271,5 +476,8 @@ DEFINE_SCHED_CLASS(desktop) = {
 	.put_prev_task		= put_prev_task_desktop,
 	.set_next_task		= set_next_task_desktop,
 	.task_tick		= task_tick_desktop,
+	.select_task_rq		= select_task_rq_desktop,
+	.set_cpus_allowed	= set_cpus_allowed_common,
+	.rq_offline		= rq_offline_desktop,
 	.update_curr		= update_curr_desktop,
 };

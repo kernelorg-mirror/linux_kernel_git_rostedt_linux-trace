@@ -1362,6 +1362,10 @@ struct desktop_rq {
 	u64			last_tick;
 	/* Taken off the running task's slice when the tick tests it */
 	u64			dither;
+	/* The running desktop task's key, 0 if none; read locklessly */
+	u64			curr_key;
+	/* When the CPU last went idle */
+	unsigned long		idle_jiffy;
 };
 #endif
 
@@ -3486,6 +3490,8 @@ extern const struct sched_class fair_sched_class;
 #ifdef CONFIG_SCHED_GOV_DESKTOP
 extern const struct sched_class desktop_sched_class;
 extern void init_desktop_rq(struct rq *rq);
+extern void update_idle_desktop(struct rq *rq, bool idle);
+extern void desktop_activate(void);
 #endif
 extern const struct sched_class idle_sched_class;
 
