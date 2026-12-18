@@ -7022,7 +7022,12 @@ static void throttle_cfs_rq_work(struct callback_head *work)
 	}
 }
 
-static void init_cfs_throttle_work(struct task_struct *p)
+/*
+ * Called for every new task from __sched_fork(), not through the governor:
+ * the work may be queued on a task when a governor switch happens, and runs
+ * after it, so a switch must not reset it, whatever the governors.
+ */
+void init_cfs_throttle_work(struct task_struct *p)
 {
 	init_task_work(&p->sched_throttle_work, throttle_cfs_rq_work);
 	/* Protect against double add, see throttle_cfs_rq() and throttle_cfs_rq_work() */
@@ -15436,12 +15441,11 @@ static void task_tick_fair(struct rq *rq, struct task_struct *curr, int queued)
  * must therefore only initialise state, never touch a runqueue.
  *
  * Unlike init_dl_entity() and init_scx_entity() this takes the task rather
- * than the entity: the throttle work below is per-task state that lives
- * outside struct sched_entity.
+ * than the entity, as every governor op does.
  *
  * The runtime accounting in struct sched_entity (exec_start, sum_exec_runtime,
  * nr_migrations) is not fair's: every class uses it, and __sched_fork() resets
- * it.
+ * it. Nor is the throttle work, which __sched_fork() sets up.
  */
 void init_fair_task(struct task_struct *p)
 {
@@ -15457,9 +15461,6 @@ void init_fair_task(struct task_struct *p)
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
 	p->se.cfs_rq			= NULL;
-#ifdef CONFIG_CFS_BANDWIDTH
-	init_cfs_throttle_work(p);
-#endif
 #endif
 }
 
