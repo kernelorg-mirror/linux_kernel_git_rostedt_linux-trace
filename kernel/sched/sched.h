@@ -178,6 +178,60 @@ extern unsigned int sched_gov_forks_in_progress(void);
 /* On while a switch waits for the forks in progress: see governor.c */
 DECLARE_STATIC_KEY_FALSE(sched_gov_fork_gate);
 extern int sched_gov_fork_wait(void);
+
+/*
+ * Stale tasks. Each governor switch bumps sched_gov_seq, and stamps every
+ * task it resets with it; fork stamps a new task. A task leaves sched_tasks
+ * when it switches out for the last time (finish_task_switch()), but stays
+ * visible by pid until it is reaped, and can still have its policy, nice
+ * value, slice or affinity set. A switch made after it left is not applied
+ * to it: its governor state, and its class if that is a governor's, may be
+ * those of a governor no longer active. For such a task core stores the
+ * parameters set, but calls none of the governor ops, nor the callbacks of a
+ * governor's class, active or not; the read paths report what was stored.
+ * The classes that are not governors are called as before.
+ *
+ * Test with @p's rq locked, or preemption disabled, up to the call it
+ * guards: a switch runs with every CPU stopped. A task is never stale before
+ * it leaves sched_tasks, and finish_task_switch() takes it off with
+ * preemption disabled, so no switch comes between its last switch-out and
+ * its class's task_dead(). The count wraps after 2^32 switches, each with
+ * every CPU stopped; a task left unreaped across exactly that many would be
+ * taken for fresh.
+ */
+extern unsigned int sched_gov_seq;
+
+static inline void sched_gov_stamp_task(struct task_struct *p)
+{
+	p->sched_gov_seq = READ_ONCE(sched_gov_seq);
+}
+
+static inline bool sched_gov_task_stale(struct task_struct *p)
+{
+	return unlikely(p->sched_gov_seq != READ_ONCE(sched_gov_seq));
+}
+
+extern bool sched_class_is_gov(const struct sched_class *class);
+
+/* Whether core must not call @class's callbacks on @p: see above */
+static inline bool sched_gov_skip_class(struct task_struct *p,
+					const struct sched_class *class)
+{
+	return sched_gov_task_stale(p) && sched_class_is_gov(class);
+}
+#else
+static inline void sched_gov_stamp_task(struct task_struct *p) { }
+
+static inline bool sched_gov_task_stale(struct task_struct *p)
+{
+	return false;
+}
+
+static inline bool sched_gov_skip_class(struct task_struct *p,
+					const struct sched_class *class)
+{
+	return false;
+}
 #endif
 
 #if defined(CONFIG_SCHED_GOVERNORS) && defined(CONFIG_FAIR_GROUP_SCHED)
@@ -476,6 +530,9 @@ static __always_inline u64 sched_gov_task_slice(struct task_struct *p)
 static inline u64 task_slice(struct task_struct *p)
 {
 	guard(preempt)();
+	/* The slice it asked for, if any: see sched_gov_task_stale() */
+	if (sched_gov_task_stale(p))
+		return p->req_slice;
 	return sched_gov_task_slice(p);
 }
 

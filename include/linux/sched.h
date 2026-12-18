@@ -894,6 +894,10 @@ struct task_struct {
 	int				static_prio;
 	int				normal_prio;
 	unsigned int			rt_priority;
+#ifdef CONFIG_SCHED_GOVERNORS
+	/* The governor switch its governor state was set up for */
+	unsigned int			sched_gov_seq;
+#endif
 
 	struct sched_entity		se;
 	struct sched_rt_entity		rt;
