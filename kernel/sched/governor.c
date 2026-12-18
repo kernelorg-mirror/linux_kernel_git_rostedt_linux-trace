@@ -24,9 +24,27 @@ static const struct sched_governor sched_gov_server_governor = {
 	.init_task_switch	= init_fair_task_switch,
 };
 
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+/* MuQSS, in desktop_sched_class */
+static const struct sched_governor sched_gov_desktop_governor = {
+	.name	= "desktop",
+	.class	= &sched_gov_desktop_class,
+	.ops	= {
+#define SCHED_GOV_OP(op, ret, params, args)	.op = sched_gov_desktop_##op,
+#include "gov_ops.h"
+	},
+	.init_task_switch	= init_desktop_task_switch,
+	.activate		= desktop_activate,
+	.init_task_new_switch	= init_desktop_task_switch,
+};
+#endif
+
 /* The governors built in */
 static const struct sched_governor *const sched_governors[] = {
 	&sched_gov_server_governor,
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+	&sched_gov_desktop_governor,
+#endif
 };
 
 /* Bumped by each switch, see sched_gov_task_stale() */

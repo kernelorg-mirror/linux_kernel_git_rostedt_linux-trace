@@ -20,6 +20,62 @@ The governors are:
   EEVDF, the fair class (see Documentation/scheduler/sched-eevdf.rst).
   It is the default.
 
+``desktop``
+  The Multiple Queue Skiplist Scheduler (MuQSS) by Con Kolivas, built in
+  with ``CONFIG_SCHED_GOV_DESKTOP``. See `The desktop governor`_.
+
+
+The desktop governor
+====================
+
+Each CPU queues its runnable tasks in a skip list ordered by virtual
+deadline, and runs the earliest. Every task gets the same time slice,
+6ms, or the slice it asked for with ``sched_setattr()``; when it runs
+out, the task gets a new one and a deadline that far ahead of the
+current time, scaled by its nice value, 10% more per nice level. The
+deadlines share out the CPU: nice 19 gets about 3% of what nice 0 gets.
+A task that has slept long has an early deadline, and so a short
+wakeup latency. ``SCHED_IDLE`` tasks run after all others;
+``SCHED_BATCH`` tasks get a new, later deadline every time they stop
+running.
+
+There is no load balancer. When a CPU picks a task, it takes the
+earliest deadline from any CPU's queue it can lock without waiting, if
+that is earlier than its own; and on each tick, a CPU with tasks waiting
+moves one of them to an idle CPU it may run on. A woken task goes to an
+idle CPU if it can, the closest to where it last ran; else to the
+closest CPU it can preempt; else to the least loaded one. With core
+scheduling enabled, a CPU takes no tasks from others when it picks, so
+tasks move only when they wake up, or on the tick to an idle CPU whose
+core runs tasks of the same cookie.
+
+Unlike MuQSS, it schedules only ``SCHED_NORMAL``, ``SCHED_BATCH`` and
+``SCHED_IDLE`` tasks: real-time and deadline tasks stay in their own
+classes, and ``SCHED_ISO`` does not exist. CPUs do not share run queues,
+and time slices end on the tick only.
+
+As with the server governor, the fair server runs desktop tasks on a
+CPU that real-time tasks keep busy, 50ms of every second by default
+(see ``/sys/kernel/debug/sched/fair_server/``). There is one fair server
+per CPU, whichever governor is active.
+
+It has no group scheduling: the tasks of all task groups are scheduled
+as one, and a group's ``cpu.weight``, ``cpu.idle`` and ``cpu.max`` have
+no effect. A cgroup with the ``cpu`` controller can be made while it is
+active, but then gets in the way of a switch to another governor, as
+any does (see `When a switch fails`_). Autogroups have no effect either,
+but are rebuilt by a switch back.
+
+The CPU frequency is chosen from the time each CPU spent running
+desktop tasks, tracked per CPU as it is for real-time tasks.
+
+There is no NUMA balancing: tasks are not moved, nor their memory
+migrated, toward the node they use most, and the NUMA balancing state
+of tasks is left as it was. ``/proc/<pid>/sched`` shows, instead of the
+server governor's fields, each task's virtual deadline
+(``dt.deadline``), how far ahead it was set (``dt.deadline_diff``) and
+what is left of its time slice (``dt.time_slice``), all in ms.
+
 
 Configuration
 =============
