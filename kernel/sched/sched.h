@@ -3631,6 +3631,7 @@ extern void init_cfs_throttle_work(struct task_struct *p);
 static inline void init_cfs_throttle_work(struct task_struct *p) { }
 #endif
 extern void init_fair_task_new(struct task_struct *p);
+extern void init_fair_task_switch(struct task_struct *p);
 
 DECLARE_SCHED_GOV_OP(init_task);
 DECLARE_SCHED_GOV_OP(init_task_fork);
@@ -5095,6 +5096,14 @@ struct sched_governor {
 	const char			*name;
 	const struct sched_class	*class;
 	struct sched_gov_ops		ops;
+	/*
+	 * The last step of re-initialising a task for a switch to this
+	 * governor, after ops.init_task(), ops.init_task_fork() and
+	 * set_task_rq(), with the task's rq locked; for every task, whatever
+	 * its class, except new tasks not woken yet. Leave the task as
+	 * class->switched_to() expects a task coming from another class.
+	 */
+	void				(*init_task_switch)(struct task_struct *p);
 };
 
 struct dentry;

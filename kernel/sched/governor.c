@@ -21,6 +21,7 @@ static const struct sched_governor sched_gov_server_governor = {
 #define SCHED_GOV_OP(op, ret, params, args)	.op = sched_gov_server_##op,
 #include "gov_ops.h"
 	},
+	.init_task_switch	= init_fair_task_switch,
 };
 
 /* The governors built in */
