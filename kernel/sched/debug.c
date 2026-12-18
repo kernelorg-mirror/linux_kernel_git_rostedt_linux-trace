@@ -1275,6 +1275,39 @@ static const char *sched_tunable_scaling_names[] = {
 	"linear"
 };
 
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+/* The desktop governor's debug output, see sched_gov_call_debug() */
+void print_desktop_sysctl(struct seq_file *m)
+{
+	SEQ_printf(m, "  .%-40s: %u\n", "sysctl_sched_desktop_rr_interval",
+		   sysctl_sched_desktop_rr_interval);
+}
+
+void print_desktop_stats(struct seq_file *m, int cpu)
+{
+	struct rq *rq = cpu_rq(cpu);
+
+	SEQ_printf(m, "\ndesktop_rq[%d]:\n", cpu);
+	SEQ_printf(m, "  .%-30s: %u\n", "nr_queued",
+		   READ_ONCE(rq->dt.queue.entries));
+	SEQ_printf(m, "  .%-30s: %llu\n", "niffies", READ_ONCE(rq->dt.niffies));
+	SEQ_printf(m, "  .%-30s: %llu\n", "best_key", READ_ONCE(rq->dt.best_key));
+	SEQ_printf(m, "  .%-30s: %lu\n", "util_avg",
+		   READ_ONCE(rq->avg_gov.util_avg));
+}
+
+void print_desktop_task_header(struct seq_file *m)
+{
+	SEQ_printf(m, "             deadline     slice left");
+}
+
+void print_desktop_task(struct seq_file *m, struct task_struct *p)
+{
+	SEQ_printf(m, " %20llu %14lld", READ_ONCE(p->dt.deadline),
+		   READ_ONCE(p->dt.time_slice));
+}
+#endif
+
 /* The fair class' tunables, in the "sysctl_sched" section of the header. */
 void print_fair_sysctl(struct seq_file *m)
 {
