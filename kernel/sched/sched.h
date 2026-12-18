@@ -173,6 +173,10 @@ struct cpuidle_state;
 
 #ifdef CONFIG_SCHED_GOVERNORS
 extern unsigned int sched_gov_forks_in_progress(void);
+
+/* On while a switch waits for the forks in progress: see governor.c */
+DECLARE_STATIC_KEY_FALSE(sched_gov_fork_gate);
+extern int sched_gov_fork_wait(void);
 #endif
 
 #if defined(CONFIG_SCHED_GOVERNORS) && defined(CONFIG_FAIR_GROUP_SCHED)
@@ -238,6 +242,16 @@ static inline void sched_gov_tg_read_unlock(void)
 	up_read(&sched_gov_tg_rwsem);
 }
 
+static inline void sched_gov_tg_write_lock(void)
+{
+	down_write(&sched_gov_tg_rwsem);
+}
+
+static inline void sched_gov_tg_write_unlock(void)
+{
+	up_write(&sched_gov_tg_rwsem);
+}
+
 /*
  * The task groups in the way of a switch: anything but live autogroups.
  * Exact with sched_gov_tg_rwsem held for writing and every CPU stopped;
@@ -254,6 +268,8 @@ static inline void sched_gov_autogroup_live(void) { }
 static inline void sched_gov_autogroup_dying(void) { }
 static inline void sched_gov_tg_read_lock(void) { }
 static inline void sched_gov_tg_read_unlock(void) { }
+static inline void sched_gov_tg_write_lock(void) { }
+static inline void sched_gov_tg_write_unlock(void) { }
 #endif
 
 #define sched_gov_call(op, ...)						\
@@ -3341,12 +3357,22 @@ extern const struct sched_class idle_sched_class;
 /*
  * The governor's class: the one SCHED_{NORMAL,BATCH,IDLE} tasks are in.
  * Core compares against it where it means "the governor", rather than
- * naming a governor's class. For now it is always the default governor's.
+ * naming a governor's class. A governor switch changes it with every CPU
+ * stopped, so it is stable wherever preemption is disabled.
  */
+#ifdef CONFIG_SCHED_GOVERNORS
+extern const struct sched_class *sched_gov_cur_class;
+
+static __always_inline const struct sched_class *sched_gov_class(void)
+{
+	return READ_ONCE(sched_gov_cur_class);
+}
+#else
 static __always_inline const struct sched_class *sched_gov_class(void)
 {
 	return &sched_gov_default(class);
 }
+#endif
 
 /* Whether @class is in the governors' region of the class order */
 static inline bool sched_class_in_gov_region(const struct sched_class *class)

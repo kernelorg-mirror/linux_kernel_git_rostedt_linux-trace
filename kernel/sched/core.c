@@ -4790,15 +4790,23 @@ DECLARE_RWSEM(sched_gov_tg_rwsem);
  * stopped in the middle of one, and a child set up by one governor must not
  * be finished by another. Instead of a lock that forks would take, a
  * governor switch checks this count while every CPU is stopped, backs out
- * if it is not zero, and tries again later. A fork may start the count on
+ * if it is not zero, and tries again later; meanwhile new forks wait for it
+ * at the fork gate (see sched_gov_fork_wait()). A fork may start the count on
  * one CPU and end it on another, so a single CPU's count drifts without
  * bound and wraps; only the sum, modulo 2^32, means anything.
  */
 static DEFINE_PER_CPU(unsigned int, sched_gov_forks);
 
-static inline void sched_gov_fork_begin(void)
+static inline int sched_gov_fork_begin(void)
 {
+	if (static_branch_unlikely(&sched_gov_fork_gate)) {
+		int ret = sched_gov_fork_wait();
+
+		if (ret)
+			return ret;
+	}
 	this_cpu_inc(sched_gov_forks);
+	return 0;
 }
 
 static inline void sched_gov_fork_end(void)
@@ -4821,7 +4829,7 @@ unsigned int sched_gov_forks_in_progress(void)
 	return nr;
 }
 #else
-static inline void sched_gov_fork_begin(void) { }
+static inline int sched_gov_fork_begin(void) { return 0; }
 static inline void sched_gov_fork_end(void) { }
 #endif
 
@@ -5069,9 +5077,12 @@ late_initcall(sched_core_sysctl_init);
 int sched_fork(u64 clone_flags, struct task_struct *p)
 {
 	bool reset_on_fork = p->sched_reset_on_fork;
+	int ret;
 
-	/* Ended by sched_post_fork() or sched_cancel_fork() */
-	sched_gov_fork_begin();
+	/* Ended by sched_post_fork() or sched_cancel_fork(), if it succeeds */
+	ret = sched_gov_fork_begin();
+	if (ret)
+		return ret;
 
 	/*
 	 * We mark the process as NEW here. This guarantees that
