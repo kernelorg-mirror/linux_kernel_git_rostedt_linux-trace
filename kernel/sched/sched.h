@@ -135,6 +135,7 @@ struct cpuidle_state;
 #define sched_gov_server_core_task_picked		task_vruntime_update
 #define sched_gov_server_set_task_rq			set_task_rq_fair
 #define sched_gov_server_update_idle_core		__update_idle_core
+#define sched_gov_server_update_idle			sched_gov_update_idle_nop
 #define sched_gov_server_setparam			__setparam_fair
 #define sched_gov_server_task_slice			task_slice_fair
 #define sched_gov_server_init_task			init_fair_task
@@ -2291,6 +2292,24 @@ static inline void update_idle_core(struct rq *rq)
 {
 	if (sched_smt_active())
 		sched_gov_update_idle_core(rq);
+}
+
+/* For a governor with nothing to do when a CPU goes idle or busy */
+static inline void sched_gov_update_idle_nop(struct rq *rq, bool idle) { }
+
+DECLARE_SCHED_GOV_OP(update_idle);
+
+/*
+ * sched_gov_update_idle - @rq's CPU starts (@idle) or stops running its
+ * idle task
+ *
+ * Called with the rq lock held, from the idle class' set_next_task and
+ * put_prev_task, whatever the class of the task that runs instead, so the
+ * governor can keep track of the idle CPUs.
+ */
+static __always_inline void sched_gov_update_idle(struct rq *rq, bool idle)
+{
+	sched_gov_call(update_idle, rq, idle);
 }
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
