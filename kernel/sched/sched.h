@@ -1341,6 +1341,25 @@ static inline int rt_bandwidth_enabled(void)
 # define HAVE_RT_PUSH_IPI
 #endif
 
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+#include "skiplist.h"
+
+/* The desktop governor's per-CPU state */
+struct desktop_rq {
+	/* The runnable tasks but the running one, by deadline */
+	struct skiplist		queue;
+	/* The first key in the queue, U64_MAX if empty; read locklessly */
+	u64			best_key;
+	/*
+	 * The clock deadlines are in: the highest of rq->clock and of a
+	 * line advanced by whole jiffies at jiffy_niffies, last at last_jiffy.
+	 */
+	u64			niffies;
+	u64			jiffy_niffies;
+	unsigned long		last_jiffy;
+};
+#endif
+
 /* Real-Time classes' related field in a runqueue: */
 struct rt_rq {
 	struct rt_prio_array	active;
@@ -1700,6 +1719,9 @@ struct rq {
 	struct cfs_rq		cfs;
 	struct rt_rq		rt;
 	struct dl_rq		dl;
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+	struct desktop_rq	dt;
+#endif
 #ifdef CONFIG_SCHED_CLASS_EXT
 	struct scx_rq		scx;
 	struct sched_dl_entity	ext_server;
@@ -3440,6 +3462,7 @@ extern const struct sched_class rt_sched_class;
 extern const struct sched_class fair_sched_class;
 #ifdef CONFIG_SCHED_GOV_DESKTOP
 extern const struct sched_class desktop_sched_class;
+extern void init_desktop_rq(struct rq *rq);
 #endif
 extern const struct sched_class idle_sched_class;
 
