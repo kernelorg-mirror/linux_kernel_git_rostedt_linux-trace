@@ -176,7 +176,9 @@ static void sched_gov_switch_task(struct task_struct *p,
 		sched_gov_init_switched_task(p, new, false);
 		if (p->sched_class == old->class) {
 			p->sched_class = new->class;
-			if (p->sched_class->task_fork)
+			if (new->init_task_new_switch)
+				new->init_task_new_switch(p);
+			else if (p->sched_class->task_fork)
 				p->sched_class->task_fork(p);
 		}
 	} else if (p->sched_class == old->class) {

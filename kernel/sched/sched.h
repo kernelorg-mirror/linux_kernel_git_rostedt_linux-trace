@@ -5284,6 +5284,14 @@ struct sched_governor {
 	 * not keep up while it was not active.
 	 */
 	void				(*activate)(void);
+	/*
+	 * Optional: the last step of re-initialising a task forked but not
+	 * yet woken, for a switch to this governor, with the task's rq locked
+	 * and its clock updated, from the CPU running the switch. Without it,
+	 * the class' task_fork() is called there instead, which must then
+	 * neither take an rq lock nor assume current is the parent.
+	 */
+	void				(*init_task_new_switch)(struct task_struct *p);
 };
 
 struct dentry;
