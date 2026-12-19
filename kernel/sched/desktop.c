@@ -352,8 +352,15 @@ static void update_curr_desktop(struct rq *rq)
 		return;
 
 	delta_exec = update_curr_common(rq);
-	if (delta_exec > 0)
-		curr->dt.time_slice -= delta_exec;
+	if (delta_exec <= 0)
+		return;
+
+	curr->dt.time_slice -= delta_exec;
+	/*
+	 * Charge the fair server whether or not it picked @curr: the time
+	 * desktop tasks get anyway counts against what it must give them.
+	 */
+	dl_server_update(&rq->fair_server, delta_exec);
 }
 
 /*
@@ -364,6 +371,9 @@ static void enqueue_task_desktop(struct rq *rq, struct task_struct *p, int flags
 {
 	__enqueue_desktop(rq, p);
 	p->dt.on_rq = true;
+	/* The first desktop task on this CPU needs the fair server */
+	if (!rq->nr_gov_queued)
+		dl_server_start(&rq->fair_server);
 	/* Before add_nr_running(): sched_can_stop_tick() reads it */
 	rq->nr_gov_queued++;
 	add_nr_running(rq, 1);
