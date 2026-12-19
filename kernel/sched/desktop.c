@@ -728,10 +728,85 @@ unsigned long cpu_util_desktop(int cpu)
  */
 static unsigned long desktop_next_decay = INITIAL_JIFFIES;
 
+/*
+ * An idle CPU takes tasks from others only when it schedules, and one
+ * with nothing queued does not even pick when woken (the SM_IDLE short
+ * cut in __schedule()). So a CPU that found no task to take, as the
+ * queue it would have taken one from was locked, idles while tasks wait
+ * there; and so does one a waiting task was allowed to run on by an
+ * affinity change. MuQSS wakes an idle CPU when a task is preempted
+ * (resched_suitable_idle()), for its pick to take one. Here, push one
+ * instead: from the tick, outside of the rq lock, move the first of the
+ * first few tasks waiting here that may run on an idle CPU to the
+ * closest such CPU.
+ */
+static void desktop_push_idle(struct rq *rq)
+{
+	struct cpumask *mask = this_cpu_cpumask_var_ptr(desktop_select_mask);
+	struct task_struct *p = NULL;
+	struct skiplist_node *node;
+	struct rq *dst;
+	unsigned long flags;
+	int cpu = -1, i = 0;
+
+	if (!READ_ONCE(rq->dt.queue.entries) ||
+	    cpumask_empty(&desktop_idle_mask))
+		return;
+
+	local_irq_save(flags);
+
+	raw_spin_rq_lock(rq);
+	for (node = skiplist_first(&rq->dt.queue);
+	     node && node != &rq->dt.queue.head && i < 4;
+	     node = node->next[0], i++) {
+		p = desktop_task_of(node);
+		if (!desktop_can_take(rq, p, cpu_of(rq)))
+			continue;
+		if (cpumask_and(mask, p->cpus_ptr, &desktop_idle_mask) &&
+		    cpumask_and(mask, mask, cpu_preferred_mask)) {
+			cpu = desktop_best_idle_cpu(cpu_of(rq), mask);
+			if (cpu >= 0)
+				break;
+		}
+	}
+	if (cpu >= 0)
+		get_task_struct(p);
+	raw_spin_rq_unlock(rq);
+
+	if (cpu < 0)
+		goto out;
+
+	dst = cpu_rq(cpu);
+	double_rq_lock(rq, dst);
+	update_rq_clock(rq);
+	update_rq_clock(dst);
+	/* Still waiting here, allowed there, there still preferred and idle? */
+	if (task_rq(p) == rq && skiplist_node_queued(&p->dt.node) &&
+	    desktop_can_take(rq, p, cpu) && cpu_preferred(cpu) &&
+	    !dst->nr_running && sched_core_cookie_match(dst, p)) {
+		update_niffies(rq);
+		update_niffies(dst);
+		if (rq->dt.niffies > dst->dt.niffies)
+			dst->dt.niffies = rq->dt.niffies;
+		else
+			rq->dt.niffies = dst->dt.niffies;
+		deactivate_task(rq, p, DEQUEUE_NOCLOCK);
+		set_task_cpu(p, cpu);
+		activate_task(dst, p, ENQUEUE_NOCLOCK);
+		wakeup_preempt(dst, p, 0);
+	}
+	double_rq_unlock(rq, dst);
+	put_task_struct(p);
+out:
+	local_irq_restore(flags);
+}
+
 void desktop_balance_trigger(struct rq *rq)
 {
 	unsigned long next = READ_ONCE(desktop_next_decay);
 	int cpu;
+
+	desktop_push_idle(rq);
 
 	if (time_before(jiffies, next) ||
 	    cmpxchg(&desktop_next_decay, next,
