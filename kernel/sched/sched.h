@@ -1780,6 +1780,10 @@ struct rq {
 	unsigned long		cpu_epoch_next;
 #endif
 
+	/*
+	 * Runs the governor's tasks, whichever governor is active, when RT
+	 * tasks keep the CPU busy; named fair for the user-visible knobs.
+	 */
 	struct sched_dl_entity	fair_server;
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
@@ -3686,6 +3690,12 @@ extern void sched_balance_trigger(struct rq *rq);
 
 DECLARE_SCHED_GOV_OP(pick_task);
 
+/*
+ * The fair server picks through this op too, and stops when it returns
+ * NULL; a governor starts it again only when its first task is queued on
+ * the CPU. So the op must not return NULL while the CPU has a task of the
+ * governor queued: the server would stay stopped under RT load.
+ */
 static __always_inline struct task_struct *
 sched_gov_pick_task(struct rq *rq, struct rq_flags *rf)
 	__must_hold(__rq_lockp(rq))

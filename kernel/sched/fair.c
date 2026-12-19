@@ -10364,11 +10364,18 @@ idle:
 	return NULL;
 }
 
+/*
+ * The fair server runs the tasks of whichever governor implements
+ * SCHED_{NORMAL,BATCH,IDLE}, not only EEVDF's: a governor replaces fair
+ * rather than running beside it, so one server and its bandwidth serve
+ * them all, and a server running a task through a governor switch keeps
+ * its runtime and deadline.
+ */
 static struct task_struct *
 fair_server_pick_task(struct sched_dl_entity *dl_se, struct rq_flags *rf)
 	__must_hold(__rq_lockp(dl_se->rq))
 {
-	return pick_task_fair(dl_se->rq, rf);
+	return sched_gov_pick_task(dl_se->rq, rf);
 }
 
 static void fair_server_init(struct rq *rq)
