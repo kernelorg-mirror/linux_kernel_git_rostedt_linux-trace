@@ -703,9 +703,37 @@ static const struct file_operations sched_cgroup_fops = {
 };
 #endif
 
+/* The fair class' tunables, created in @dir. */
+static void debugfs_fair_init(struct dentry *dir)
+{
+	struct dentry __maybe_unused *llc;
+
+	debugfs_create_u32("base_slice_ns", 0644, dir, &sysctl_sched_base_slice);
+	debugfs_create_file("tunable_scaling", 0644, dir, NULL, &sched_scaling_fops);
+
+#ifdef CONFIG_SCHED_CACHE
+	llc = debugfs_create_dir("llc_balancing", dir);
+	debugfs_create_file("enabled", 0644, llc, NULL,
+			    &sched_cache_enable_fops);
+	debugfs_create_u32("aggr_tolerance", 0644, llc,
+			   &llc_aggr_tolerance);
+	debugfs_create_u32("epoch_period", 0644, llc,
+			   &llc_epoch_period);
+	debugfs_create_u32("epoch_affinity_timeout", 0644, llc,
+			   &llc_epoch_affinity_timeout);
+	debugfs_create_u32("overaggr_pct", 0644, llc,
+			   &llc_overaggr_pct);
+	debugfs_create_u32("imb_pct", 0644, llc,
+			   &llc_imb_pct);
+#endif
+#ifdef CONFIG_FAIR_GROUP_SCHED
+	debugfs_create_file("cgroup_mode", 0644, dir, NULL, &sched_cgroup_fops);
+#endif
+}
+
 static __init int sched_init_debug(void)
 {
-	struct dentry __maybe_unused *numa, *llc;
+	struct dentry __maybe_unused *numa;
 
 	debugfs_sched = debugfs_create_dir("sched", NULL);
 
@@ -715,12 +743,9 @@ static __init int sched_init_debug(void)
 	debugfs_create_file("preempt", 0644, debugfs_sched, NULL, &sched_dynamic_fops);
 #endif
 
-	debugfs_create_u32("base_slice_ns", 0644, debugfs_sched, &sysctl_sched_base_slice);
-
 	debugfs_create_u32("latency_warn_ms", 0644, debugfs_sched, &sysctl_resched_latency_warn_ms);
 	debugfs_create_u32("latency_warn_once", 0644, debugfs_sched, &sysctl_resched_latency_warn_once);
 
-	debugfs_create_file("tunable_scaling", 0644, debugfs_sched, NULL, &sched_scaling_fops);
 	debugfs_create_u32("migration_cost_ns", 0644, debugfs_sched, &sysctl_sched_migration_cost);
 	debugfs_create_u32("nr_migrate", 0644, debugfs_sched, &sysctl_sched_nr_migrate);
 
@@ -738,27 +763,9 @@ static __init int sched_init_debug(void)
 	debugfs_create_u32("hot_threshold_ms", 0644, numa, &sysctl_numa_balancing_hot_threshold);
 #endif /* CONFIG_NUMA_BALANCING */
 
-#ifdef CONFIG_SCHED_CACHE
-	llc = debugfs_create_dir("llc_balancing", debugfs_sched);
-	debugfs_create_file("enabled", 0644, llc, NULL,
-			    &sched_cache_enable_fops);
-	debugfs_create_u32("aggr_tolerance", 0644, llc,
-			   &llc_aggr_tolerance);
-	debugfs_create_u32("epoch_period", 0644, llc,
-			   &llc_epoch_period);
-	debugfs_create_u32("epoch_affinity_timeout", 0644, llc,
-			   &llc_epoch_affinity_timeout);
-	debugfs_create_u32("overaggr_pct", 0644, llc,
-			   &llc_overaggr_pct);
-	debugfs_create_u32("imb_pct", 0644, llc,
-			   &llc_imb_pct);
-#endif
+	debugfs_fair_init(debugfs_sched);
 
 	debugfs_create_file("debug", 0444, debugfs_sched, NULL, &sched_debug_fops);
-
-#ifdef CONFIG_FAIR_GROUP_SCHED
-	debugfs_create_file("cgroup_mode", 0644, debugfs_sched, NULL, &sched_cgroup_fops);
-#endif
 
 	debugfs_fair_server_init();
 #ifdef CONFIG_SCHED_CLASS_EXT
@@ -961,6 +968,29 @@ static void task_group_path(struct task_group *tg, char *path, int plen)
 }
 #endif
 
+/*
+ * The fair class' columns of the runnable task list, and their header.
+ * print_fair_task() is called for every task on the CPU, whatever its class,
+ * under rcu_read_lock() only, without the task's rq lock. @m may be NULL
+ * (sysrq), in which case the output goes to the console with pr_cont().
+ * Neither helper ends the line, and the columns must match the header's width.
+ */
+static void print_fair_task_header(struct seq_file *m)
+{
+	SEQ_printf(m, "     weight       vruntime   eligible    deadline             slice");
+}
+
+static void print_fair_task(struct seq_file *m, struct task_struct *p)
+{
+	SEQ_printf(m, " %10ld %9lld.%06ld   %c   %9lld.%06ld %c %9lld.%06ld",
+		   p->se.h_load.weight,
+		   SPLIT_NS(p->se.vruntime),
+		   entity_eligible(&task_rq(p)->cfs, &p->se) ? 'E' : 'N',
+		   SPLIT_NS(p->se.deadline),
+		   p->req_slice ? 'S' : ' ',
+		   SPLIT_NS(task_slice(p)));
+}
+
 static void
 print_task(struct seq_file *m, struct rq *rq, struct task_struct *p)
 {
@@ -969,17 +999,12 @@ print_task(struct seq_file *m, struct rq *rq, struct task_struct *p)
 	else
 		SEQ_printf(m, " %c", task_state_to_char(p));
 
-	SEQ_printf(m, " %15s %5d %10ld %9Ld.%06ld   %c   %9Ld.%06ld %c %9Ld.%06ld %9Ld.%06ld %9Ld   %5d ",
-		p->comm, task_pid_nr(p),
-		p->se.h_load.weight,
-		SPLIT_NS(p->se.vruntime),
-		entity_eligible(&rq->cfs, &p->se) ? 'E' : 'N',
-		SPLIT_NS(p->se.deadline),
-		p->req_slice ? 'S' : ' ',
-		SPLIT_NS(task_slice(p)),
-		SPLIT_NS(p->se.sum_exec_runtime),
-		(long long)(p->nvcsw + p->nivcsw),
-		p->prio);
+	SEQ_printf(m, " %15s %5d", p->comm, task_pid_nr(p));
+	print_fair_task(m, p);
+	SEQ_printf(m, " %9lld.%06ld %9lld   %5d ",
+		   SPLIT_NS(p->se.sum_exec_runtime),
+		   (long long)(p->nvcsw + p->nivcsw),
+		   p->prio);
 
 	SEQ_printf(m, "%9lld.%06ld %9lld.%06ld %9lld.%06ld",
 		SPLIT_NS(schedstat_val_or_zero(p->stats.wait_sum)),
@@ -1002,8 +1027,9 @@ static void print_rq(struct seq_file *m, struct rq *rq, int rq_cpu)
 
 	SEQ_printf(m, "\n");
 	SEQ_printf(m, "runnable tasks:\n");
-	SEQ_printf(m, " S            task   PID     weight       vruntime   eligible    "
-		   "deadline             slice          sum-exec      switches  "
+	SEQ_printf(m, " S            task   PID");
+	print_fair_task_header(m);
+	SEQ_printf(m, "          sum-exec      switches  "
 		   "prio         wait-time        sum-sleep       sum-block"
 #ifdef CONFIG_NUMA_BALANCING
 		   "  node   group-id"
@@ -1239,6 +1265,16 @@ static const char *sched_tunable_scaling_names[] = {
 	"linear"
 };
 
+/* The fair class' tunables, in the "sysctl_sched" section of the header. */
+static void print_fair_sysctl(struct seq_file *m)
+{
+	SEQ_printf(m, "  .%-40s: %lld.%06ld\n", "sysctl_sched_base_slice",
+		   SPLIT_NS(sysctl_sched_base_slice));
+	SEQ_printf(m, "  .%-40s: %d (%s)\n", "sysctl_sched_tunable_scaling",
+		   sysctl_sched_tunable_scaling,
+		   sched_tunable_scaling_names[sysctl_sched_tunable_scaling]);
+}
+
 static void sched_debug_header(struct seq_file *m)
 {
 	u64 ktime, sched_clk, cpu_clk;
@@ -1274,17 +1310,10 @@ static void sched_debug_header(struct seq_file *m)
 
 #define P(x) \
 	SEQ_printf(m, "  .%-40s: %Ld\n", #x, (long long)(x))
-#define PN(x) \
-	SEQ_printf(m, "  .%-40s: %Ld.%06ld\n", #x, SPLIT_NS(x))
-	PN(sysctl_sched_base_slice);
 	P(sysctl_sched_features);
-#undef PN
 #undef P
 
-	SEQ_printf(m, "  .%-40s: %d (%s)\n",
-		"sysctl_sched_tunable_scaling",
-		sysctl_sched_tunable_scaling,
-		sched_tunable_scaling_names[sysctl_sched_tunable_scaling]);
+	print_fair_sysctl(m);
 	SEQ_printf(m, "\n");
 }
 
