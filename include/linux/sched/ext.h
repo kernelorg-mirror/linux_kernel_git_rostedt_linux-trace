@@ -128,7 +128,7 @@ enum scx_ent_flags {
 	 * INIT		ops.init_task() succeeded, but task can be cancelled
 	 * READY	fully initialized, but not in sched_ext
 	 * ENABLED	fully initialized and in sched_ext
-	 * DEAD		terminal state set by sched_ext_dead()
+	 * DEAD		terminal state set by sched_ext_dead() or scx_tasks_del()
 	 */
 	SCX_TASK_STATE_SHIFT	= 25,
 	SCX_TASK_STATE_BITS	= 3,
@@ -164,7 +164,7 @@ enum scx_ent_flags {
 	SCX_TASK_REENQ_CAP	= 4 << SCX_TASK_REENQ_REASON_SHIFT,
 	SCX_TASK_REENQ_PROXY	= 5 << SCX_TASK_REENQ_REASON_SHIFT,
 
-	/* iteration cursor, not a task */
+	/* unused; kept for BPF schedulers that reference the enum */
 	SCX_TASK_CURSOR		= 1 << 31,
 };
 
@@ -310,10 +310,10 @@ struct sched_ext_entity {
 #ifdef CONFIG_EXT_GROUP_SCHED
 	struct cgroup		*cgrp_moving_from;
 #endif
-	struct list_head	tasks_node;
 };
 
 void sched_ext_dead(struct task_struct *p);
+void scx_tasks_del(struct task_struct *p);
 void print_scx_info(const char *log_lvl, struct task_struct *p);
 void scx_softlockup(u32 dur_s);
 bool scx_hardlockup(int cpu);
@@ -322,6 +322,7 @@ bool scx_rcu_cpu_stall(const struct cpumask *stalled_mask);
 #else	/* !CONFIG_SCHED_CLASS_EXT */
 
 static inline void sched_ext_dead(struct task_struct *p) {}
+static inline void scx_tasks_del(struct task_struct *p) {}
 static inline void print_scx_info(const char *log_lvl, struct task_struct *p) {}
 static inline void scx_softlockup(u32 dur_s) {}
 static inline bool scx_hardlockup(int cpu) { return false; }

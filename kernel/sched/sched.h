@@ -3320,6 +3320,11 @@ const struct sched_class name##_sched_class \
 	__aligned(__alignof__(struct sched_class)) \
 	__section("__" #name "_sched_class")
 
+#ifdef CONFIG_SCHED_TASK_LIST
+extern raw_spinlock_t sched_tasks_lock;
+extern struct list_head sched_tasks;
+#endif
+
 /* Defined in include/asm-generic/vmlinux.lds.h */
 extern struct sched_class __sched_class_highest[];
 extern struct sched_class __sched_class_lowest[];

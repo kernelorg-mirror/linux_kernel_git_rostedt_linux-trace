@@ -114,18 +114,9 @@ static const struct rhashtable_params scx_tid_hash_params = {
 	.key_offset		= offsetof(struct sched_ext_entity, tid),
 	.head_offset		= offsetof(struct sched_ext_entity, tid_hash_node),
 	.obj_cmpfn		= scx_tid_cmpfn,
-	.insecure_elasticity	= true,	/* inserted/removed under scx_tasks_lock */
+	.insecure_elasticity	= true,	/* inserted/removed under sched_tasks_lock */
 };
 static struct rhashtable scx_tid_hash;
-
-/*
- * During exit, a task may schedule after losing its PIDs. When disabling the
- * BPF scheduler, we need to be able to iterate tasks in every state to
- * guarantee system safety. Maintain a dedicated task list which contains every
- * task between its fork and eventual free.
- */
-static DEFINE_RAW_SPINLOCK(scx_tasks_lock);
-static LIST_HEAD(scx_tasks);
 
 /* ops enable/disable */
 DEFINE_MUTEX(scx_enable_mutex);
@@ -789,25 +780,27 @@ void scx_set_task_state(struct task_struct *p, u32 state)
 }
 
 /**
- * scx_task_iter_start - Lock scx_tasks_lock and start a task iteration
+ * scx_task_iter_start - Lock sched_tasks_lock and start a task iteration
  * @iter: iterator to init
  * @cgrp: Optional root of cgroup subhierarchy to iterate
  *
  * Initialize @iter. Once initialized, @iter must eventually be stopped with
  * scx_task_iter_stop().
  *
- * If @cgrp is %NULL, scx_tasks is used for iteration and this function returns
- * with scx_tasks_lock held and @iter->cursor inserted into scx_tasks.
+ * If @cgrp is %NULL, sched_tasks is used for iteration and this function
+ * returns with sched_tasks_lock held and @iter->cursor inserted into
+ * sched_tasks. During exit, a task may schedule after losing its PIDs, and
+ * sched_tasks has every task until its final switch-out.
  *
  * If @cgrp is not %NULL, @cgrp and its descendants' tasks are walked using
  * @iter->css_iter. The caller must be holding cgroup_lock() to prevent cgroup
  * task migrations.
  *
  * The two modes of iterations are largely independent and it's likely that
- * scx_tasks can be removed in favor of always using cgroup iteration if
+ * sched_tasks can be removed in favor of always using cgroup iteration if
  * CONFIG_SCHED_CLASS_EXT depends on CONFIG_CGROUPS.
  *
- * scx_tasks_lock and the rq lock may be released using scx_task_iter_unlock()
+ * sched_tasks_lock and the rq lock may be released using scx_task_iter_unlock()
  * between this and the first next() call or between any two next() calls. If
  * the locks are released between two next() calls, the caller is responsible
  * for ensuring that the task being iterated remains accessible either through
@@ -830,10 +823,10 @@ void scx_task_iter_start(struct scx_task_iter *iter, struct cgroup *cgrp)
 		return;
 	}
 #endif
-	raw_spin_lock_irq(&scx_tasks_lock);
+	raw_spin_lock_irq(&sched_tasks_lock);
 
-	iter->cursor = (struct sched_ext_entity){ .flags = SCX_TASK_CURSOR };
-	list_add(&iter->cursor.tasks_node, &scx_tasks);
+	iter->cursor = (struct sched_tasks_node){ .cursor = true };
+	list_add(&iter->cursor.node, &sched_tasks);
 	iter->list_locked = true;
 }
 
@@ -847,11 +840,11 @@ static void __scx_task_iter_rq_unlock(struct scx_task_iter *iter)
 }
 
 /**
- * scx_task_iter_unlock - Unlock rq and scx_tasks_lock held by a task iterator
+ * scx_task_iter_unlock - Unlock rq and sched_tasks_lock held by a task iterator
  * @iter: iterator to unlock
  *
  * If @iter is in the middle of a locked iteration, it may be locking the rq of
- * the task currently being visited in addition to scx_tasks_lock. Unlock both.
+ * the task currently being visited in addition to sched_tasks_lock. Unlock both.
  * This function can be safely called anytime during an iteration. The next
  * iterator operation will automatically restore the necessary locking.
  */
@@ -860,22 +853,22 @@ void scx_task_iter_unlock(struct scx_task_iter *iter)
 	__scx_task_iter_rq_unlock(iter);
 	if (iter->list_locked) {
 		iter->list_locked = false;
-		raw_spin_unlock_irq(&scx_tasks_lock);
+		raw_spin_unlock_irq(&sched_tasks_lock);
 	}
 }
 
 static void __scx_task_iter_maybe_relock(struct scx_task_iter *iter)
 {
 	if (!iter->list_locked) {
-		raw_spin_lock_irq(&scx_tasks_lock);
+		raw_spin_lock_irq(&sched_tasks_lock);
 		iter->list_locked = true;
 	}
 }
 
 /**
- * scx_task_iter_relock - Re-acquire scx_tasks_lock and, optionally, @p's rq
+ * scx_task_iter_relock - Re-acquire sched_tasks_lock and, optionally, @p's rq
  * @iter: iterator to relock
- * @p: task whose rq to lock, or %NULL for scx_tasks_lock only
+ * @p: task whose rq to lock, or %NULL for sched_tasks_lock only
  *
  * Counterpart to scx_task_iter_unlock(). Locking @p's rq is optional. Once
  * re-acquired, both locks are managed by the iterator from here on.
@@ -891,10 +884,10 @@ static void scx_task_iter_relock(struct scx_task_iter *iter,
 }
 
 /**
- * scx_task_iter_stop - Stop a task iteration and unlock scx_tasks_lock
+ * scx_task_iter_stop - Stop a task iteration and unlock sched_tasks_lock
  * @iter: iterator to exit
  *
- * Exit a previously initialized @iter. Must be called with scx_tasks_lock held
+ * Exit a previously initialized @iter. Must be called with sched_tasks_lock held
  * which is released on return. If the iterator holds a task's rq lock, that rq
  * lock is also released. See scx_task_iter_start() for details.
  */
@@ -909,7 +902,7 @@ void scx_task_iter_stop(struct scx_task_iter *iter)
 	}
 #endif
 	__scx_task_iter_maybe_relock(iter);
-	list_del_init(&iter->cursor.tasks_node);
+	list_del_init(&iter->cursor.node);
 	scx_task_iter_unlock(iter);
 }
 
@@ -919,12 +912,12 @@ void scx_task_iter_stop(struct scx_task_iter *iter)
  *
  * Visit the next task. See scx_task_iter_start() for details. Locks are dropped
  * and re-acquired every %SCX_TASK_ITER_BATCH iterations to avoid causing stalls
- * by holding scx_tasks_lock for too long.
+ * by holding sched_tasks_lock for too long.
  */
 static struct task_struct *scx_task_iter_next(struct scx_task_iter *iter)
 {
-	struct list_head *cursor = &iter->cursor.tasks_node;
-	struct sched_ext_entity *pos;
+	struct list_head *cursor = &iter->cursor.node;
+	struct sched_tasks_node *pos;
 
 	if (!(++iter->cnt % SCX_TASK_ITER_BATCH)) {
 		scx_task_iter_unlock(iter);
@@ -952,16 +945,16 @@ static struct task_struct *scx_task_iter_next(struct scx_task_iter *iter)
 #endif
 	__scx_task_iter_maybe_relock(iter);
 
-	list_for_each_entry(pos, cursor, tasks_node) {
-		if (&pos->tasks_node == &scx_tasks)
+	list_for_each_entry(pos, cursor, node) {
+		if (&pos->node == &sched_tasks)
 			return NULL;
-		if (!(pos->flags & SCX_TASK_CURSOR)) {
-			list_move(cursor, &pos->tasks_node);
-			return container_of(pos, struct task_struct, scx);
+		if (!pos->cursor) {
+			list_move(cursor, &pos->node);
+			return container_of(pos, struct task_struct, sched_tasks_node);
 		}
 	}
 
-	/* can't happen, should always terminate at scx_tasks above */
+	/* can't happen, should always terminate at sched_tasks above */
 	BUG();
 }
 
@@ -1015,9 +1008,9 @@ struct task_struct *scx_task_iter_next_locked(struct scx_task_iter *iter)
 		 * cgroup_task_dead() removes the dead tasks from cset->tasks
 		 * after sched_ext_dead() and cgroup iteration may see tasks
 		 * which already finished sched_ext_dead(). %SCX_TASK_DEAD is
-		 * set by sched_ext_dead() under @p's rq lock, or under
-		 * scx_tasks_lock while disabled. Test it to avoid visiting
-		 * tasks which are already dead from SCX POV.
+		 * set by sched_ext_dead() under @p's rq lock, or while
+		 * disabled by scx_tasks_del() under sched_tasks_lock. Test it
+		 * to avoid visiting tasks which are already dead from SCX POV.
 		 */
 		if (scx_get_task_state(p) == SCX_TASK_DEAD) {
 			__scx_task_iter_rq_unlock(iter);
@@ -4924,7 +4917,7 @@ static void scx_tid_hash_insert(struct task_struct *p)
 {
 	int ret;
 
-	lockdep_assert_held(&scx_tasks_lock);
+	lockdep_assert_held(&sched_tasks_lock);
 
 	ret = rhashtable_lookup_insert_fast(&scx_tid_hash,
 					    &p->scx.tid_hash_node,
@@ -4992,10 +4985,16 @@ void scx_post_fork(struct task_struct *p)
 		task_rq_unlock(rq, p, &rf);
 	}
 
-	scoped_guard(raw_spinlock_irq, &scx_tasks_lock) {
-		list_add_tail(&p->scx.tasks_node, &scx_tasks);
-		if (scx_tid_to_task_enabled())
+	/*
+	 * sched_post_fork() has put @p on sched_tasks. Test for the tid hash
+	 * with IRQs disabled, an RCU read-side section: its teardown turns the
+	 * key off and waits for RCU before destroying the hash.
+	 */
+	scoped_guard(irqsave) {
+		if (scx_tid_to_task_enabled()) {
+			guard(raw_spinlock)(&sched_tasks_lock);
 			scx_tid_hash_insert(p);
+		}
 	}
 
 	percpu_up_read(&scx_fork_rwsem);
@@ -5020,7 +5019,7 @@ void scx_cancel_fork(struct task_struct *p)
  * task_dead_and_done - Is a task dead and done running?
  * @p: target task
  *
- * Once sched_ext_dead() removes the dead task from scx_tasks and exits it, the
+ * Once the dead task is off sched_tasks and sched_ext_dead() exits it, the
  * task no longer exists from SCX's POV. However, certain sched_class ops may be
  * invoked on these dead tasks leading to failures - e.g. sched_setscheduler()
  * may try to switch a task which finished sched_ext_dead() back into SCX
@@ -5045,34 +5044,53 @@ static bool task_dead_and_done(struct task_struct *p)
 		!task_on_cpu(rq, p);
 }
 
+/**
+ * scx_tasks_del - @p leaves sched_tasks for good
+ * @p: the dead task
+ *
+ * Called by finish_task_switch(), through sched_tasks_del(), with
+ * sched_tasks_lock held and IRQs disabled, just after @p is taken off
+ * sched_tasks and just before sched_ext_dead().
+ */
+void scx_tasks_del(struct task_struct *p)
+{
+	lockdep_assert_held(&sched_tasks_lock);
+
+	/*
+	 * With IRQs disabled, an RCU read-side section: the tid hash teardown
+	 * turns the key off and waits for RCU before destroying the hash.
+	 */
+	if (scx_tid_to_task_enabled())
+		rhashtable_remove_fast(&scx_tid_hash, &p->scx.tid_hash_node,
+				       scx_tid_hash_params);
+
+	/*
+	 * If disabled, @p is %NONE with no sched and, being off sched_tasks,
+	 * can't be picked up by a racing root enable. Test that in the same
+	 * sched_tasks_lock section that took @p off the list: after it, a
+	 * failed enable could have visited @p and the disable that followed
+	 * have missed it. Mark @p dead here and leave sched_ext_dead() nothing
+	 * to do, without the rq lock.
+	 */
+	if (scx_enable_state() == SCX_DISABLED)
+		scx_set_task_state(p, SCX_TASK_DEAD);
+}
+
 void sched_ext_dead(struct task_struct *p)
 {
 	/*
 	 * By the time control reaches here, @p has %TASK_DEAD set, switched out
 	 * for the last time and then dropped the rq lock - task_dead_and_done()
 	 * should be returning %true nullifying the straggling sched_class ops.
-	 * Remove from scx_tasks and exit @p.
+	 * finish_task_switch() has just taken @p off sched_tasks, and
+	 * scx_tasks_del() marked it dead already if SCX was disabled then.
+	 * Otherwise exit @p.
 	 */
-	scoped_guard(raw_spinlock_irqsave, &scx_tasks_lock) {
-		list_del_init(&p->scx.tasks_node);
-		if (scx_tid_to_task_enabled())
-			rhashtable_remove_fast(&scx_tid_hash,
-					       &p->scx.tid_hash_node,
-					       scx_tid_hash_params);
-
-		/*
-		 * If disabled, @p is %NONE with no sched and, being off
-		 * scx_tasks, can't be picked up by a racing root enable. Skip
-		 * the rq lock.
-		 */
-		if (scx_enable_state() == SCX_DISABLED) {
-			scx_set_task_state(p, SCX_TASK_DEAD);
-			return;
-		}
-	}
+	if (scx_get_task_state(p) == SCX_TASK_DEAD)
+		return;
 
 	/*
-	 * @p is off scx_tasks and wholly ours. scx_root_enable()'s READY ->
+	 * @p is off sched_tasks and wholly ours. scx_root_enable()'s READY ->
 	 * ENABLED transitions can't race us. Disable ops for @p.
 	 *
 	 * %SCX_TASK_DEAD synchronizes against cgroup task iteration - see
@@ -7318,7 +7336,7 @@ void scx_bypass(struct scx_sched *sch, bool bypass)
 	 * No task property is changing. We just need to make sure all currently
 	 * queued tasks are re-queued according to the new scx_bypassing()
 	 * state. As an optimization, walk each rq's runnable_list instead of
-	 * the scx_tasks list.
+	 * the sched_tasks list.
 	 *
 	 * This function can't trust the scheduler and thus can't use
 	 * cpus_read_lock(). Walk all possible CPUs instead of online.
@@ -9007,9 +9025,9 @@ static void scx_root_enable_workfn(struct kthread_work *work)
 	scx_task_iter_start(&sti, NULL);
 	while ((p = scx_task_iter_next_locked(&sti))) {
 		/*
-		 * @p is in scx_tasks under scx_tasks_lock, and SCX_TASK_DEAD
+		 * @p is in sched_tasks under sched_tasks_lock, and SCX_TASK_DEAD
 		 * tasks are filtered by scx_task_iter_next_locked().
-		 * sched_ext_dead() removes @p from scx_tasks under the same
+		 * finish_task_switch() removes @p from sched_tasks under the same
 		 * lock before put_task_struct_rcu_user() runs, so @p->usage
 		 * is guaranteed > 0 here.
 		 */
@@ -9019,7 +9037,7 @@ static void scx_root_enable_workfn(struct kthread_work *work)
 		 * Set %INIT_BEGIN under the iter's rq lock so that a concurrent
 		 * sched_ext_dead() does not call ops.exit_task() on @p while
 		 * ops.init_task() is running. If sched_ext_dead() runs before
-		 * this store, it has already removed @p from scx_tasks and the
+		 * this store, @p is already off sched_tasks and the
 		 * iter won't visit @p; if it runs after, it observes
 		 * %INIT_BEGIN and transitions to %DEAD without calling ops,
 		 * leaving the post-init recheck below to unwind.
@@ -9055,11 +9073,12 @@ static void scx_root_enable_workfn(struct kthread_work *work)
 		}
 
 		/*
-		 * Insert into the tid hash. scx_tasks_lock is held by the iter;
-		 * list_empty() guards against sched_ext_dead() having taken @p
-		 * off the list while init ran unlocked.
+		 * Insert into the tid hash. sched_tasks_lock is held by the iter;
+		 * list_empty() guards against @p having been taken off the
+		 * list on its way to sched_ext_dead() while init ran unlocked.
 		 */
-		if (scx_tid_to_task_enabled() && !list_empty(&p->scx.tasks_node))
+		if (scx_tid_to_task_enabled() &&
+		    !list_empty(&p->sched_tasks_node.node))
 			scx_tid_hash_insert(p);
 
 		put_task_struct(p);
@@ -9081,7 +9100,7 @@ static void scx_root_enable_workfn(struct kthread_work *work)
 	/*
 	 * We're fully committed and can't fail. The task READY -> ENABLED
 	 * transitions here are synchronized against sched_ext_dead() through
-	 * scx_tasks_lock.
+	 * sched_tasks_lock.
 	 */
 	percpu_down_write(&scx_fork_rwsem);
 	scx_task_iter_start(&sti, NULL);

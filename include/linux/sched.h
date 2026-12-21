@@ -833,6 +833,12 @@ struct task_ipi_mask {
 struct task_ipi_mask { };
 #endif
 
+/* A task on sched_tasks, or a cursor walking it; see kernel/sched/core.c */
+struct sched_tasks_node {
+	struct list_head		node;
+	bool				cursor;
+};
+
 struct task_struct {
 #ifdef CONFIG_THREAD_INFO_IN_TASK
 	/*
@@ -895,6 +901,9 @@ struct task_struct {
 	struct sched_dl_entity		*dl_server;
 #ifdef CONFIG_SCHED_CLASS_EXT
 	struct sched_ext_entity		scx;
+#endif
+#ifdef CONFIG_SCHED_TASK_LIST
+	struct sched_tasks_node		sched_tasks_node;
 #endif
 	const struct sched_class	*sched_class;
 	/*
