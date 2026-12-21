@@ -1520,7 +1520,7 @@ bool sched_can_stop_tick(struct rq *rq)
 	if (scx_enabled() && !scx_can_stop_tick(rq))
 		return false;
 
-	if (rq->cfs.h_nr_queued > 1)
+	if (rq->nr_gov_queued > 1)
 		return false;
 
 	/*
@@ -6356,7 +6356,7 @@ __pick_next_task(struct rq *rq, struct rq_flags *rf)
 	 * opportunity to pull in more work from other CPUs.
 	 */
 	if (likely(!sched_class_above(rq->donor->sched_class, &fair_sched_class) &&
-		   rq->nr_running == rq->cfs.h_nr_queued)) {
+		   rq->nr_running == rq->nr_gov_queued)) {
 
 		p = pick_task_fair(rq, rf);
 		if (unlikely(p == RETRY_TASK))
@@ -9125,6 +9125,7 @@ void __init sched_init(void)
 		rq->cpu = i;
 		raw_spin_lock_init(&rq->__lock);
 		rq->nr_running = 0;
+		rq->nr_gov_queued = 0;
 		rq->calc_load_active = 0;
 		rq->calc_load_update = jiffies + LOAD_FREQ;
 		init_sched_fair_rq(rq);
