@@ -1286,12 +1286,21 @@ void print_desktop_sysctl(struct seq_file *m)
 void print_desktop_stats(struct seq_file *m, int cpu)
 {
 	struct rq *rq = cpu_rq(cpu);
+	struct desktop_rq *dq = desktop_rq_of(rq);
 
 	SEQ_printf(m, "\ndesktop_rq[%d]:\n", cpu);
+	/* The group's, for a CPU that shares a queue */
+	SEQ_printf(m, "  .%-30s: %d\n", "queue_of",
+		   rq_share(rq) ? cpu_of(rq_share(rq)) : cpu);
 	SEQ_printf(m, "  .%-30s: %u\n", "nr_queued",
-		   READ_ONCE(rq->dt.queue.entries));
-	SEQ_printf(m, "  .%-30s: %llu\n", "niffies", READ_ONCE(rq->dt.niffies));
-	SEQ_printf(m, "  .%-30s: %llu\n", "best_key", READ_ONCE(rq->dt.best_key));
+		   READ_ONCE(dq->queue.entries));
+	SEQ_printf(m, "  .%-30s: %u\n", "nr_local",
+		   READ_ONCE(rq->dt.local.entries));
+	/* This CPU's tasks on the queue, its own or the group's */
+	SEQ_printf(m, "  .%-30s: %u\n", "nr_queue",
+		   READ_ONCE(rq->dt.nr_queue));
+	SEQ_printf(m, "  .%-30s: %llu\n", "niffies", READ_ONCE(dq->niffies));
+	SEQ_printf(m, "  .%-30s: %llu\n", "best_key", READ_ONCE(dq->best_key));
 	SEQ_printf(m, "  .%-30s: %lu\n", "util_avg",
 		   READ_ONCE(rq->avg_gov.util_avg));
 }

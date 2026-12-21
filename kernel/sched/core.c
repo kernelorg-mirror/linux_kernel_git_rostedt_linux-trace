@@ -7584,11 +7584,13 @@ static void __sched notrace __schedule(int sched_mode)
 	if (sched_mode == SM_IDLE) {
 		/*
 		 * SCX must consult the BPF scheduler to tell if rq is empty,
-		 * and core scheduling may need pick_next_task() to end forced
-		 * idle.
+		 * core scheduling may need pick_next_task() to end forced
+		 * idle, and a CPU sharing its runqueue lock may take a task
+		 * from the queue its group shares.
 		 */
 		if (!rq->nr_running && !scx_enabled() &&
-		    !sched_core_idle_needs_pick(rq)) {
+		    !sched_core_idle_needs_pick(rq) &&
+		    !sched_rqshare_enabled(rq)) {
 			next = prev;
 			rq->next_class = &idle_sched_class;
 			goto picked;
@@ -9182,6 +9184,12 @@ void sched_rqshare_remove(void)
 	sched_rqshare_mask = NULL;
 	for_each_possible_cpu(cpu)
 		WRITE_ONCE(cpu_rq(cpu)->share, NULL);
+}
+
+/* The CPUs @cpu shares its runqueue lock with, if online, @cpu included */
+const struct cpumask *sched_rqshare_group(int cpu)
+{
+	return sched_rqshare_mask ? sched_rqshare_mask(cpu) : cpumask_of(cpu);
 }
 
 /* Whether sched_rqshare_apply() was called and not undone */
