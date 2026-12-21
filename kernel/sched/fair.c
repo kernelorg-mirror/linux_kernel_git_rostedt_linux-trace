@@ -8267,6 +8267,7 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 		dl_server_start(&rq->fair_server);
 
 	/* At this point se is NULL and we are at root level*/
+	rq->nr_gov_queued++;
 	add_nr_running(rq, 1);
 
 	/*
@@ -8384,6 +8385,7 @@ static bool __dequeue_task(struct rq *rq, struct task_struct *p, int flags)
 	if (se != cfs_rq->curr)
 		__dequeue_entity(cfs_rq, se);
 
+	rq->nr_gov_queued--;
 	sub_nr_running(rq, 1);
 
 	/* balance early to pull high priority tasks */

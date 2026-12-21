@@ -1203,6 +1203,14 @@ struct rq {
 	 * loaded much more frequently than they are stored.
 	 */
 	unsigned int		nr_running;
+	/*
+	 * SCHED_{NORMAL,BATCH,IDLE} tasks queued on this runqueue, counted
+	 * the same way as in nr_running, including tasks whose dequeue is
+	 * delayed (sched_delayed). Kept by the governor, the class that
+	 * implements those policies, so that core code does not have to
+	 * look inside it.
+	 */
+	unsigned int		nr_gov_queued;
 #ifdef CONFIG_NUMA_BALANCING
 	unsigned int		nr_numa_running;
 	unsigned int		nr_preferred_running;
