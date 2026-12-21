@@ -5435,9 +5435,10 @@ static void __maybe_unused clear_tg_offline_cfs_rqs(struct rq *rq)
 	guard(rcu)();
 
 	list_for_each_entry_rcu(tg, &task_groups, list) {
-		struct cfs_rq *cfs_rq = tg_cfs_rq(tg, cpu_of(rq));
+		if (!tg_has_cfs_state(tg))
+			continue;
 
-		clear_tg_load_avg(cfs_rq);
+		clear_tg_load_avg(tg_cfs_rq(tg, cpu_of(rq)));
 	}
 
 	rq_clock_stop_loop_update(rq);
@@ -7831,6 +7832,56 @@ void start_cfs_bandwidth(struct cfs_bandwidth *cfs_b)
 	hrtimer_start_expires(&cfs_b->period_timer, HRTIMER_MODE_ABS_PINNED);
 }
 
+/* Apply @tg's new bandwidth limit; see sched_gov_set_bandwidth(). */
+void tg_set_cfs_bandwidth_fair(struct task_group *tg, u64 period, u64 quota,
+			       u64 burst)
+{
+	struct cfs_bandwidth *cfs_b = &tg->cfs_bandwidth;
+	int i, runtime_enabled, runtime_was_enabled;
+
+	runtime_enabled = quota != RUNTIME_INF;
+	runtime_was_enabled = cfs_b->quota != RUNTIME_INF;
+	/*
+	 * If we need to toggle cfs_bandwidth_used, off->on must occur
+	 * before making related changes, and on->off must occur afterwards
+	 */
+	if (runtime_enabled && !runtime_was_enabled)
+		cfs_bandwidth_usage_inc();
+
+	scoped_guard (raw_spinlock_irq, &cfs_b->lock) {
+		cfs_b->period = ns_to_ktime(period);
+		cfs_b->quota = quota;
+		cfs_b->burst = burst;
+
+		__refill_cfs_bandwidth_runtime(cfs_b);
+
+		/*
+		 * Restart the period timer (if active) to handle new
+		 * period expiry:
+		 */
+		if (runtime_enabled)
+			start_cfs_bandwidth(cfs_b);
+	}
+
+	for_each_online_cpu(i) {
+		struct cfs_rq *cfs_rq = tg_cfs_rq(tg, i);
+		struct rq *rq = cfs_rq->rq;
+
+		guard(rq_lock_irq)(rq);
+
+		cfs_rq->runtime_enabled = runtime_enabled;
+		cfs_rq->runtime_remaining = 1;
+
+		if (cfs_rq->throttled) {
+			update_rq_clock(rq);
+			unthrottle_cfs_rq(cfs_rq);
+		}
+	}
+
+	if (runtime_was_enabled && !runtime_enabled)
+		cfs_bandwidth_usage_dec();
+}
+
 static void destroy_cfs_bandwidth(struct cfs_bandwidth *cfs_b)
 {
 	int __maybe_unused i;
@@ -7868,6 +7919,11 @@ static void destroy_cfs_bandwidth(struct cfs_bandwidth *cfs_b)
  *
  * The race is harmless, since modifying bandwidth settings of unhooked group
  * bits doesn't do much.
+ *
+ * They run from fair's rq_online and rq_offline, which set_rq_online() and
+ * set_rq_offline() call for every class whichever governor is active, on
+ * CPU hotplug and when a root domain is rebuilt. They skip the groups
+ * created under another governor, which have no fair state.
  */
 
 /* cpu online callback */
@@ -7881,8 +7937,12 @@ static void __maybe_unused update_runtime_enabled(struct rq *rq)
 
 	list_for_each_entry_rcu(tg, &task_groups, list) {
 		struct cfs_bandwidth *cfs_b = &tg->cfs_bandwidth;
-		struct cfs_rq *cfs_rq = tg_cfs_rq(tg, cpu_of(rq));
+		struct cfs_rq *cfs_rq;
 
+		if (!tg_has_cfs_state(tg))
+			continue;
+
+		cfs_rq = tg_cfs_rq(tg, cpu_of(rq));
 		scoped_guard(raw_spinlock, &cfs_b->lock)
 			cfs_rq->runtime_enabled = cfs_b->quota != RUNTIME_INF;
 	}
@@ -7909,8 +7969,12 @@ static void __maybe_unused unthrottle_offline_cfs_rqs(struct rq *rq)
 	guard(rcu)();
 
 	list_for_each_entry_rcu(tg, &task_groups, list) {
-		struct cfs_rq *cfs_rq = tg_cfs_rq(tg, cpu_of(rq));
+		struct cfs_rq *cfs_rq;
 
+		if (!tg_has_cfs_state(tg))
+			continue;
+
+		cfs_rq = tg_cfs_rq(tg, cpu_of(rq));
 		if (!cfs_rq->runtime_enabled)
 			continue;
 
@@ -15839,7 +15903,7 @@ static int __sched_group_set_shares(struct task_group *tg, unsigned long shares)
 	return 0;
 }
 
-int sched_group_set_shares_locked(struct task_group *tg, unsigned long shares)
+int sched_group_set_shares_fair(struct task_group *tg, unsigned long shares)
 {
 	int ret;
 
@@ -15890,13 +15954,7 @@ static int tg_set_idle_up(struct task_group *tg, void *data)
 	return 0;
 }
 
-int sched_group_set_shares(struct task_group *tg, unsigned long shares)
-{
-	guard(mutex)(&cpu_weight_mutex);
-	return sched_group_set_shares_locked(tg, shares);
-}
-
-int sched_group_set_idle(struct task_group *tg, long idle)
+int sched_group_set_idle_fair(struct task_group *tg, long idle)
 {
 	int i;
 
