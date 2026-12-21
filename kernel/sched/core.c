@@ -5195,10 +5195,44 @@ void sched_cancel_fork(struct task_struct *p)
 
 static void sched_mm_cid_fork(struct task_struct *t);
 
+#ifdef CONFIG_SCHED_TASK_LIST
+/*
+ * Every task from sched_post_fork() until it switches out for the last
+ * time, for walks that must not miss a task: during exit a task may still
+ * be scheduled after it has lost its PIDs and left the tasklist.
+ *
+ * sched_tasks_lock is raw and always taken with IRQs disabled, so no CPU
+ * can be stopped by stop_machine() in the middle of a list operation, and
+ * a walk from a stop_machine() callback can go without the lock. Such a
+ * walk must skip the nodes with ->cursor set: sched_ext's iterator leaves
+ * its cursor on the list while its owner sleeps.
+ */
+DEFINE_RAW_SPINLOCK(sched_tasks_lock);
+LIST_HEAD(sched_tasks);
+
+static void sched_tasks_add(struct task_struct *p)
+{
+	guard(raw_spinlock_irq)(&sched_tasks_lock);
+	list_add_tail(&p->sched_tasks_node.node, &sched_tasks);
+}
+
+static void sched_tasks_del(struct task_struct *p)
+{
+	guard(raw_spinlock_irqsave)(&sched_tasks_lock);
+	list_del_init(&p->sched_tasks_node.node);
+	scx_tasks_del(p);
+}
+#else
+static inline void sched_tasks_add(struct task_struct *p) { }
+static inline void sched_tasks_del(struct task_struct *p) { }
+#endif
+
 void sched_post_fork(struct task_struct *p)
 {
 	sched_mm_cid_fork(p);
 	uclamp_post_fork(p);
+	/* Before the fork ends: a governor switch must find every task */
+	sched_tasks_add(p);
 	scx_post_fork(p);
 	sched_gov_fork_end();
 }
@@ -5694,6 +5728,7 @@ static struct rq *finish_task_switch(struct task_struct *prev)
 		 * prevent cgroups from being removed while its member tasks are
 		 * visible to SCX schedulers.
 		 */
+		sched_tasks_del(prev);
 		sched_ext_dead(prev);
 		cgroup_task_dead(prev);
 

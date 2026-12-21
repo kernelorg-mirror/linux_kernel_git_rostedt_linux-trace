@@ -2220,7 +2220,7 @@ enum scx_ops_state {
  * SCX task iterator.
  */
 struct scx_task_iter {
-	struct sched_ext_entity		cursor;
+	struct sched_tasks_node		cursor;
 	struct task_struct		*locked_task;
 	struct rq			*rq;
 	struct rq_flags			rf;
