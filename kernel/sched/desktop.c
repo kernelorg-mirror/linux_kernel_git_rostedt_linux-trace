@@ -12,11 +12,13 @@
  * place of a periodic load balancer.
  *
  * Unlike MuQSS, it is one class among the others: real-time and deadline
- * tasks stay in their own classes, and runqueues are not shared between
- * CPUs.
+ * tasks stay in their own classes. As in MuQSS, a group of CPUs, by default
+ * those sharing a cache, can share one queue, and the runqueue lock with
+ * it, see desktop_share_mask().
  *
  * Until it is a governor, no task is ever in this class.
  */
+#include <linux/debugfs.h>
 #include "sched.h"
 #include "pelt.h"
 
@@ -235,6 +237,152 @@ void desktop_activate(void)
 {
 	cpumask_clear(&desktop_idle_mask);
 }
+
+#ifdef CONFIG_SCHED_RQSHARE
+/*
+ * Which CPUs share a queue, and the runqueue lock, as MuQSS's rqshare: none,
+ * the threads of a core, the cores of a cache (the MC sched domain), those
+ * of a NUMA node, or all CPUs. Set with rqshare= at boot or through
+ * /sys/kernel/debug/sched/desktop_rqshare, it takes effect when the desktop
+ * governor next becomes the active one from another.
+ */
+enum desktop_rqshare {
+	DESKTOP_RQSHARE_NONE,
+	DESKTOP_RQSHARE_SMT,
+	DESKTOP_RQSHARE_MC,
+	DESKTOP_RQSHARE_NODE,
+	DESKTOP_RQSHARE_ALL,
+};
+
+static const char * const desktop_rqshare_names[] = {
+	[DESKTOP_RQSHARE_NONE]	= "none",
+	[DESKTOP_RQSHARE_SMT]	= "smt",
+	[DESKTOP_RQSHARE_MC]	= "mc",
+	[DESKTOP_RQSHARE_NODE]	= "node",
+	[DESKTOP_RQSHARE_ALL]	= "all",
+};
+
+static enum desktop_rqshare desktop_rqshare = DESKTOP_RQSHARE_MC;
+
+static const struct cpumask *desktop_share_smt(int cpu)
+{
+#ifdef CONFIG_SCHED_SMT
+	return cpu_smt_mask(cpu);
+#else
+	return cpumask_of(cpu);
+#endif
+}
+
+static const struct cpumask *desktop_share_mc(int cpu)
+{
+#ifdef CONFIG_SCHED_MC
+	return cpu_coregroup_mask(cpu);
+#else
+	return desktop_share_smt(cpu);
+#endif
+}
+
+static const struct cpumask *desktop_share_node(int cpu)
+{
+	return cpumask_of_node(cpu_to_node(cpu));
+}
+
+static const struct cpumask *desktop_share_all(int cpu)
+{
+	return cpu_possible_mask;
+}
+
+sched_rqshare_mask_f desktop_share_mask(void)
+{
+	switch (READ_ONCE(desktop_rqshare)) {
+	case DESKTOP_RQSHARE_SMT:
+		return desktop_share_smt;
+	case DESKTOP_RQSHARE_MC:
+		return desktop_share_mc;
+	case DESKTOP_RQSHARE_NODE:
+		return desktop_share_node;
+	case DESKTOP_RQSHARE_ALL:
+		return desktop_share_all;
+	default:
+		return NULL;
+	}
+}
+
+static int desktop_rqshare_parse(const char *str)
+{
+	return sysfs_match_string(desktop_rqshare_names, str);
+}
+
+static int __init desktop_rqshare_setup(char *str)
+{
+	int level = desktop_rqshare_parse(str);
+
+	if (level < 0) {
+		pr_warn("sched: rqshare=%s unknown, keeping %s\n", str,
+			desktop_rqshare_names[desktop_rqshare]);
+		return 1;
+	}
+	desktop_rqshare = level;
+	return 1;
+}
+__setup("rqshare=", desktop_rqshare_setup);
+
+static int desktop_rqshare_show(struct seq_file *m, void *v)
+{
+	enum desktop_rqshare cur = READ_ONCE(desktop_rqshare);
+
+	for (int i = 0; i < ARRAY_SIZE(desktop_rqshare_names); i++) {
+		if (i)
+			seq_putc(m, ' ');
+		if (i == cur)
+			seq_printf(m, "[%s]", desktop_rqshare_names[i]);
+		else
+			seq_puts(m, desktop_rqshare_names[i]);
+	}
+	seq_putc(m, '\n');
+	return 0;
+}
+
+static ssize_t desktop_rqshare_write(struct file *filp, const char __user *ubuf,
+				     size_t cnt, loff_t *ppos)
+{
+	char buf[16];
+	int level;
+
+	if (cnt >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, cnt))
+		return -EFAULT;
+	buf[cnt] = 0;
+
+	level = desktop_rqshare_parse(buf);
+	if (level < 0)
+		return level;
+	WRITE_ONCE(desktop_rqshare, level);
+
+	*ppos += cnt;
+	return cnt;
+}
+
+static int desktop_rqshare_open(struct inode *inode, struct file *filp)
+{
+	return single_open(filp, desktop_rqshare_show, NULL);
+}
+
+static const struct file_operations desktop_rqshare_fops = {
+	.open		= desktop_rqshare_open,
+	.read		= seq_read,
+	.write		= desktop_rqshare_write,
+	.llseek		= seq_lseek,
+	.release	= single_release,
+};
+
+void __init desktop_debugfs_init(struct dentry *parent)
+{
+	debugfs_create_file("desktop_rqshare", 0644, parent, NULL,
+			    &desktop_rqshare_fops);
+}
+#endif /* CONFIG_SCHED_RQSHARE */
 
 /* How far apart two CPUs are, the closest first */
 enum desktop_locality {

@@ -36,6 +36,9 @@ static const struct sched_governor sched_gov_desktop_governor = {
 	.init_task_switch	= init_desktop_task_switch,
 	.activate		= desktop_activate,
 	.init_task_new_switch	= init_desktop_task_switch,
+#ifdef CONFIG_SCHED_RQSHARE
+	.share_mask		= desktop_share_mask,
+#endif
 };
 #endif
 
@@ -529,4 +532,7 @@ static const struct file_operations sched_gov_fops = {
 void __init sched_gov_debugfs_init(struct dentry *parent)
 {
 	debugfs_create_file("governors", 0644, parent, NULL, &sched_gov_fops);
+#ifdef CONFIG_SCHED_RQSHARE
+	desktop_debugfs_init(parent);
+#endif
 }

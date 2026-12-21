@@ -49,10 +49,40 @@ scheduling enabled, a CPU takes no tasks from others when it picks, so
 tasks move only when they wake up, or on the tick to an idle CPU whose
 core runs tasks of the same cookie.
 
+As in MuQSS, the CPUs of a group can share one queue, and with it one
+runqueue lock: by default, the CPUs sharing a cache (``mc``, those of
+the MC scheduling domain). A CPU then runs the earliest deadline of its
+group every time it picks, taking the task from the CPU it was queued
+for under the lock it already holds, and looks at the other groups'
+queues as above. A task that may not run on every CPU of its group
+waits in a queue of the CPU's own, so the others need not pick past it;
+the tick moves it to an idle CPU it may run on, as above. A task that
+waits on the shared queue while an idle CPU of its group could run it
+wakes that CPU.
+The groups are set at boot with ``rqshare=``, and at run time through
+``/sys/kernel/debug/sched/desktop_rqshare``: ``none``, ``smt`` (the
+threads of a core), ``mc``, ``node`` or ``all``. A change takes effect
+the next time the desktop governor becomes the active one from another
+governor. As the shared lock is the runqueue lock, it also serializes
+the real-time and deadline scheduling of the whole group, and the
+interrupts that wake its tasks; ``none`` keeps every CPU apart.
+
+Core scheduling and shared queues exclude each other: a CPU could take
+only its own core's tasks from a shared queue, and would have to pick
+past the others'. A switch to the desktop governor while core scheduling
+is in use (a task has a cookie, see :doc:`core-scheduling
+<../admin-guide/hw-vuln/core-scheduling>`) shares no queues, and says so
+in the kernel log. While the desktop governor is active with a level
+other than ``none``, even if no group has two CPUs online, the first
+``PR_SCHED_CORE_CREATE`` fails with ``EBUSY``. To use core scheduling
+with the desktop governor, make the cookies while the server governor is
+active and then switch, or write ``none`` to ``desktop_rqshare`` (or boot
+with ``rqshare=none``) and switch to the server governor and back.
+
 Unlike MuQSS, it schedules only ``SCHED_NORMAL``, ``SCHED_BATCH`` and
 ``SCHED_IDLE`` tasks: real-time and deadline tasks stay in their own
-classes, and ``SCHED_ISO`` does not exist. CPUs do not share run queues,
-and time slices end on the tick only.
+classes, and ``SCHED_ISO`` does not exist. Time slices end on the tick
+only.
 
 As with the server governor, the fair server runs desktop tasks on a
 CPU that real-time tasks keep busy, 50ms of every second by default

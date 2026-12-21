@@ -74,6 +74,10 @@ In order for a process to push a cookie to, or pull a cookie from a process, it
 is required to have the ptrace access mode: `PTRACE_MODE_READ_REALCREDS` to the
 process.
 
+While the CPUs of the desktop scheduler governor share run queues,
+``PR_SCHED_CORE_CREATE`` fails with ``EBUSY``, unless core scheduling is
+in use already; see Documentation/scheduler/sched-governors.rst.
+
 Building hierarchies of tasks
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 The simplest way to build hierarchies of threads/processes which share a
