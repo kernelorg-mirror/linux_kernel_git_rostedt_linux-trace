@@ -1965,6 +1965,26 @@ static inline int task_nice(const struct task_struct *p)
 	return PRIO_TO_NICE((p)->static_prio);
 }
 
+/**
+ * task_sum_exec_runtime - total CPU time @p has consumed
+ * @p: the task in question.
+ *
+ * Return: nanoseconds of CPU time accounted to @p since it was created.
+ *
+ * Every scheduling class accounts this, so it is meaningful for any task
+ * regardless of policy. Callers outside the scheduler should use this rather
+ * than reaching into the fair class' scheduling entity, which is where the
+ * counter currently happens to live.
+ *
+ * Note this is read without any lock; it may be stale by the time it is used,
+ * and on 32-bit it may be torn. Callers that need a coherent value should use
+ * task_sched_runtime() instead.
+ */
+static inline u64 task_sum_exec_runtime(const struct task_struct *p)
+{
+	return READ_ONCE(p->se.sum_exec_runtime);
+}
+
 extern int can_nice(const struct task_struct *p, const int nice);
 extern int task_curr(const struct task_struct *p);
 extern int idle_cpu(int cpu);
