@@ -2056,6 +2056,12 @@ static inline void rq_set_donor(struct rq *rq, struct task_struct *t)
 #endif
 
 #ifdef CONFIG_SCHED_RQSHARE
+/*
+ * The CPUs that @cpu shares a runqueue lock with, @cpu included: the same
+ * mask for each CPU in it, and made of whole cores.
+ */
+typedef const struct cpumask *(*sched_rqshare_mask_f)(int cpu);
+
 DECLARE_STATIC_KEY_FALSE(__sched_rqshare_enabled);
 
 static inline bool sched_rqshare_disabled(void)
@@ -2244,6 +2250,9 @@ extern void sched_core_enqueue(struct rq *rq, struct task_struct *p);
 extern void sched_core_dequeue(struct rq *rq, struct task_struct *p, int flags);
 
 extern void sched_core_get(void);
+#ifdef CONFIG_SCHED_RQSHARE
+extern int sched_core_get_unshared(void);
+#endif
 extern void sched_core_put(void);
 
 static inline bool task_has_sched_core(struct task_struct *p)
@@ -5527,7 +5536,32 @@ struct sched_governor {
 	 * neither take an rq lock nor assume current is the parent.
 	 */
 	void				(*init_task_new_switch)(struct task_struct *p);
+#ifdef CONFIG_SCHED_RQSHARE
+	/*
+	 * Optional: how runqueues are to share locks while this governor is
+	 * active, asked by each switch to it. NULL to share none, else the
+	 * function giving the CPUs that a CPU is to share a lock with. See
+	 * sched_rqshare_apply().
+	 */
+	sched_rqshare_mask_f		(*share_mask)(void);
+#endif
 };
+
+#ifdef CONFIG_SCHED_RQSHARE
+extern void sched_rqshare_enable(void);
+extern void sched_rqshare_disable(void);
+extern void sched_rqshare_lock(void);
+extern void sched_rqshare_unlock(void);
+extern bool sched_rqshare_core_in_use(void);
+extern void sched_rqshare_apply(sched_rqshare_mask_f mask);
+extern void sched_rqshare_remove(void);
+extern bool sched_rqshare_applied(void);
+#else
+static inline void sched_rqshare_enable(void) { }
+static inline void sched_rqshare_disable(void) { }
+static inline void sched_rqshare_remove(void) { }
+static inline bool sched_rqshare_applied(void) { return false; }
+#endif
 
 struct dentry;
 extern void sched_gov_debugfs_init(struct dentry *parent);

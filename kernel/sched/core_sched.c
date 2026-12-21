@@ -184,7 +184,17 @@ int sched_core_share_pid(unsigned int cmd, pid_t pid, enum pid_type type,
 		goto out;
 
 	case PR_SCHED_CORE_CREATE:
+#ifdef CONFIG_SCHED_RQSHARE
+		/* Not while runqueues share locks, see sched_rqshare_lock() */
+		err = sched_core_get_unshared();
+		if (err)
+			goto out;
+#endif
 		cookie = sched_core_alloc_cookie();
+#ifdef CONFIG_SCHED_RQSHARE
+		/* The cookie holds core scheduling on, if it was made */
+		sched_core_put();
+#endif
 		if (!cookie) {
 			err = -ENOMEM;
 			goto out;
