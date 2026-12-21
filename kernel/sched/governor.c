@@ -66,6 +66,11 @@ const struct sched_class *sched_gov_cur_class __read_mostly = &sched_gov_default
 /* Serializes governor switches */
 static DEFINE_MUTEX(sched_gov_mutex);
 
+#ifdef CONFIG_SCHED_RQSHARE
+/* How the runqueues of the governor being switched to share locks, if any */
+static sched_rqshare_mask_f sched_gov_share_mask;
+#endif
+
 /*
  * The forwarders: one per op, calling the active governor's function for
  * it. A switch points every op at its forwarder before it changes the
@@ -231,6 +236,7 @@ static int sched_gov_switch_stopped(void *data)
 {
 	const struct sched_governor *old = sched_gov_cur, *new = data;
 	struct sched_tasks_node *pos;
+	bool unshare;
 
 	if (sched_gov_tgs_exist())
 		return -EBUSY;
@@ -244,6 +250,18 @@ static int sched_gov_switch_stopped(void *data)
 	WRITE_ONCE(sched_gov_cur, new);
 	WRITE_ONCE(sched_gov_cur_class, new->class);
 	WRITE_ONCE(sched_gov_seq, sched_gov_seq + 1);
+	/*
+	 * A governor's runqueues share locks from before its tasks come in to
+	 * after they have left; a switch to the active governor keeps them as
+	 * they are. Only one governor shares them, so @old and @new never both
+	 * do.
+	 */
+	unshare = new != old && sched_rqshare_applied();
+#ifdef CONFIG_SCHED_RQSHARE
+	WARN_ON_ONCE(unshare && sched_gov_share_mask);
+	if (new != old && sched_gov_share_mask)
+		sched_rqshare_apply(sched_gov_share_mask);
+#endif
 	if (new->activate)
 		new->activate();
 	autogroup_switch_graft();
@@ -255,6 +273,9 @@ static int sched_gov_switch_stopped(void *data)
 						   sched_tasks_node), old, new);
 		touch_nmi_watchdog();
 	}
+
+	if (unshare)
+		sched_rqshare_remove();
 
 	return 0;
 }
@@ -343,6 +364,20 @@ static int sched_gov_switch(const struct sched_governor *gov)
 	}
 
 	sched_gov_call_fwds();
+#ifdef CONFIG_SCHED_RQSHARE
+	/* Core scheduling and runqueues sharing locks exclude each other */
+	sched_rqshare_lock();
+	/* Asked once: what it says may change meanwhile */
+	sched_gov_share_mask = gov != sched_gov_cur && gov->share_mask ?
+			       gov->share_mask() : NULL;
+	if (sched_gov_share_mask && sched_rqshare_core_in_use()) {
+		pr_info("sched: core scheduling in use, %s shares no runqueues\n",
+			gov->name);
+		sched_gov_share_mask = NULL;
+	}
+	if (sched_gov_share_mask)
+		sched_rqshare_enable();
+#endif
 	/* New forks wait until the switch is over, the ones on drain */
 	sched_gov_fork_gate_close();
 	do {
@@ -371,6 +406,12 @@ static int sched_gov_switch(const struct sched_governor *gov)
 	if (!ret)
 		autogroup_switch_finish(true);
 	sched_gov_call_ops(sched_gov_cur);
+	/* After a switch away, or one that failed */
+	if (!sched_rqshare_applied())
+		sched_rqshare_disable();
+#ifdef CONFIG_SCHED_RQSHARE
+	sched_rqshare_unlock();
+#endif
 unlock:
 	sched_gov_tg_write_unlock();
 	mutex_unlock(&sched_gov_mutex);

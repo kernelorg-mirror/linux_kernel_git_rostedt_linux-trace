@@ -540,19 +540,43 @@ static void __sched_core_disable(void)
 	static_branch_disable(&__sched_core_enabled);
 }
 
-void sched_core_get(void)
+static __always_inline int __sched_core_get(bool unshared)
 {
 	if (atomic_inc_not_zero(&sched_core_count))
-		return;
+		return 0;
 
 	mutex_lock(&sched_core_mutex);
-	if (!atomic_read(&sched_core_count))
+	if (!atomic_read(&sched_core_count)) {
+#ifdef CONFIG_SCHED_RQSHARE
+		if (unshared && sched_rqshare_applied()) {
+			mutex_unlock(&sched_core_mutex);
+			return -EBUSY;
+		}
+#endif
 		__sched_core_enable();
+	}
 
 	smp_mb__before_atomic();
 	atomic_inc(&sched_core_count);
 	mutex_unlock(&sched_core_mutex);
+	return 0;
 }
+
+void sched_core_get(void)
+{
+	__sched_core_get(false);
+}
+
+#ifdef CONFIG_SCHED_RQSHARE
+/*
+ * sched_core_get(), but failing with -EBUSY instead of turning core
+ * scheduling on while runqueues share locks: see sched_rqshare_lock().
+ */
+int sched_core_get_unshared(void)
+{
+	return __sched_core_get(true);
+}
+#endif
 
 static void __sched_core_put(struct work_struct *work)
 {
@@ -713,7 +737,10 @@ void raw_spin_rq_lock_nested(struct rq *rq, int subclass)
 {
 	raw_spinlock_t *lock;
 
-	/* Matches synchronize_rcu() in __sched_core_enable() */
+	/*
+	 * Matches synchronize_rcu() in __sched_core_enable(), and the CPUs
+	 * stopped for sched_rqshare_apply()
+	 */
 	preempt_disable();
 	if (sched_core_disabled() && sched_rqshare_disabled()) {
 		raw_spin_lock_nested(&rq->__lock, subclass);
@@ -9050,8 +9077,199 @@ static void sched_rq_cpu_starting(unsigned int cpu)
 	update_max_interval();
 }
 
+#ifdef CONFIG_SCHED_RQSHARE
+/*
+ * The CPUs each CPU is to share its runqueue lock with, from the active
+ * governor; NULL while it shares none. Changed only with every CPU stopped,
+ * so stable for the hotplug callbacks.
+ */
+static sched_rqshare_mask_f sched_rqshare_mask;
+
+/*
+ * Lets runqueues share locks, from before sched_rqshare_apply(); not with
+ * the CPUs stopped. raw_spin_rq_lock() then looks up which lock to take
+ * each time. Unlike for core scheduling, no synchronize_rcu() is needed:
+ * a lock taken by the fast path before is dropped before the CPUs are all
+ * stopped for sched_rqshare_apply().
+ */
+void sched_rqshare_enable(void)
+{
+	static_branch_enable(&__sched_rqshare_enabled);
+}
+
+/* After sched_rqshare_remove(), when no runqueue shares a lock */
+void sched_rqshare_disable(void)
+{
+	static_branch_disable(&__sched_rqshare_enabled);
+}
+
+/*
+ * Runqueues share locks only while core scheduling is not in use, and it is
+ * not put in use while they do (see sched_core_get_unshared()): a CPU that
+ * picks from a queue its group shares would have to walk past the tasks of
+ * the other cores, which core scheduling would not let it take. Held from
+ * before the switch to a governor that shares runqueues looks whether core
+ * scheduling is in use, sched_rqshare_core_in_use(), to after the switch.
+ */
+void sched_rqshare_lock(void)
+{
+#ifdef CONFIG_SCHED_CORE
+	mutex_lock(&sched_core_mutex);
+#endif
+}
+
+void sched_rqshare_unlock(void)
+{
+#ifdef CONFIG_SCHED_CORE
+	mutex_unlock(&sched_core_mutex);
+#endif
+}
+
+/* Whether core scheduling is, or may still be, on; under sched_rqshare_lock() */
+bool sched_rqshare_core_in_use(void)
+{
+#ifdef CONFIG_SCHED_CORE
+	lockdep_assert_held(&sched_core_mutex);
+	return atomic_read(&sched_core_count);
+#else
+	return false;
+#endif
+}
+
+/*
+ * Whether @mask(cpu) has whole cores, as sched_core_lock() needs, and is
+ * the mask of the other CPUs in it, so that a group has one lock.
+ */
+static void sched_rqshare_check(sched_rqshare_mask_f mask, int cpu)
+{
+	int first = cpumask_first_and(mask(cpu), cpu_online_mask);
+
+#ifdef CONFIG_SCHED_SMT
+	WARN_ON_ONCE(!cpumask_subset(cpu_smt_mask(cpu), mask(cpu)));
+#endif
+	WARN_ON_ONCE(first < nr_cpu_ids && !cpumask_equal(mask(cpu), mask(first)));
+}
+
+/*
+ * Have each online CPU share the lock of the first online CPU of @mask(cpu),
+ * if there is another online CPU in it. With every CPU stopped: none holds
+ * or waits for an rq lock, so the locks can be changed under them. A CPU
+ * that comes online later joins its group, see sched_rqshare_cpu_starting().
+ */
+void sched_rqshare_apply(sched_rqshare_mask_f mask)
+{
+	int cpu;
+
+	sched_rqshare_mask = mask;
+	for_each_possible_cpu(cpu)
+		WRITE_ONCE(cpu_rq(cpu)->share, NULL);
+
+	for_each_online_cpu(cpu) {
+		const struct cpumask *m = mask(cpu);
+
+		sched_rqshare_check(mask, cpu);
+		if (cpumask_weight_and(m, cpu_online_mask) > 1)
+			WRITE_ONCE(cpu_rq(cpu)->share,
+				   cpu_rq(cpumask_first_and(m, cpu_online_mask)));
+	}
+}
+
+/* Undo sched_rqshare_apply(), with every CPU stopped */
+void sched_rqshare_remove(void)
+{
+	int cpu;
+
+	sched_rqshare_mask = NULL;
+	for_each_possible_cpu(cpu)
+		WRITE_ONCE(cpu_rq(cpu)->share, NULL);
+}
+
+/* Whether sched_rqshare_apply() was called and not undone */
+bool sched_rqshare_applied(void)
+{
+	return sched_rqshare_mask;
+}
+
+/*
+ * A CPU coming online shares the lock that the other online CPUs of its
+ * group share. If they share none, there is at most one: the first to come
+ * back after all went down, as on resume from suspend, or the only one
+ * online at sched_rqshare_apply(). Then the group forms again around it,
+ * its lock and queue becoming the group's; as it shares its own lock,
+ * nothing changes for it. The online CPUs of a group so share one lock, or
+ * there is only one, and a core is never partly in a group.
+ *
+ * A CPU going down keeps the lock, which nothing then needs it to give up,
+ * and so it may come back with one its group no longer shares. The lock
+ * keeps its place in the order, the runqueue it is of, see rq_order_less().
+ *
+ * Before sched_core_cpu_starting(), whose sched_core_lock() takes the lock
+ * of a core from its CPUs. On the CPU coming online, with IRQs disabled.
+ */
+static void sched_rqshare_cpu_starting(unsigned int cpu)
+{
+	struct rq *rq = cpu_rq(cpu), *share = NULL, *alone = NULL;
+	struct rq *old_rq, *new_rq;
+	raw_spinlock_t *old, *new;
+	int t;
+
+	if (!sched_rqshare_mask)
+		return;
+
+	sched_rqshare_check(sched_rqshare_mask, cpu);
+	for_each_cpu_and(t, sched_rqshare_mask(cpu), cpu_online_mask) {
+		if (t == cpu)
+			continue;
+		share = rq_share(cpu_rq(t));
+		if (share)
+			break;
+		WARN_ON_ONCE(alone);
+		alone = cpu_rq(t);
+	}
+	if (!share && alone) {
+		/* Its lock stays the one it is, of the runqueue it is of */
+		raw_spin_rq_lock(alone);
+		WRITE_ONCE(alone->share, alone);
+		raw_spin_rq_unlock(alone);
+		share = alone;
+	}
+
+	/*
+	 * Others may take either lock meanwhile, rq_order_less() first; the
+	 * one who gets the old one after the change takes the new one, see
+	 * raw_spin_rq_lock_nested(). rq->core is this CPU itself until
+	 * sched_core_cpu_starting(), so without a group its lock is its own.
+	 *
+	 * The change moves this rq in the lock order: one who ordered it with
+	 * another rq before, and finds its lock changed once it has it, may
+	 * take the two in the other order than one who ordered them after.
+	 * sched_core_cpu_starting() moves a CPU coming online in the order
+	 * likewise, by its rq->core; both rely on the rq of such a CPU not
+	 * being locked together with another meanwhile.
+	 */
+	old_rq = rq_share(rq) ?: rq;
+	new_rq = share ?: rq;
+	if (old_rq == new_rq) {
+		WRITE_ONCE(rq->share, share);
+		return;
+	}
+	old = &old_rq->__lock;
+	new = &new_rq->__lock;
+	if (__rq_order_less(new_rq, old_rq))
+		swap(old, new);
+	raw_spin_lock(old);
+	raw_spin_lock_nested(new, SINGLE_DEPTH_NESTING);
+	WRITE_ONCE(rq->share, share);
+	raw_spin_unlock(new);
+	raw_spin_unlock(old);
+}
+#else
+static inline void sched_rqshare_cpu_starting(unsigned int cpu) { }
+#endif /* !CONFIG_SCHED_RQSHARE */
+
 int sched_cpu_starting(unsigned int cpu)
 {
+	sched_rqshare_cpu_starting(cpu);
 	sched_core_cpu_starting(cpu);
 	sched_rq_cpu_starting(cpu);
 	sched_tick_start(cpu);
