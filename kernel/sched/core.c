@@ -5778,7 +5778,7 @@ unsigned long long task_sched_runtime(struct task_struct *p)
 	 * been accounted, so we're correct here as well.
 	 */
 	if (!p->on_cpu || !task_on_rq_queued(p))
-		return p->se.sum_exec_runtime;
+		return task_sum_exec_runtime(p);
 #endif
 
 	rq = task_rq_lock(p, &rf);
@@ -5792,7 +5792,7 @@ unsigned long long task_sched_runtime(struct task_struct *p)
 		update_rq_clock(rq);
 		p->sched_class->update_curr(rq);
 	}
-	ns = p->se.sum_exec_runtime;
+	ns = task_sum_exec_runtime(p);
 	task_rq_unlock(rq, p, &rf);
 
 	return ns;

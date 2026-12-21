@@ -201,7 +201,7 @@ static void __exit_signal(struct release_task_post *post, struct task_struct *ts
 	sig->inblock += task_io_get_inblock(tsk);
 	sig->oublock += task_io_get_oublock(tsk);
 	task_io_accounting_add(&sig->ioac, &tsk->ioac);
-	sig->sum_sched_runtime += tsk->se.sum_exec_runtime;
+	sig->sum_sched_runtime += task_sum_exec_runtime(tsk);
 	sig->nr_threads--;
 	__unhash_process(post, tsk, group_dead);
 	write_sequnlock(&sig->stats_lock);
@@ -246,6 +246,7 @@ void release_task(struct task_struct *p)
 	struct task_struct *leader;
 	struct pid *thread_pid;
 	int zap_leader;
+	u64 runtime;
 repeat:
 	memset(&post, 0, sizeof(post));
 
@@ -292,8 +293,8 @@ repeat:
 	proc_flush_pid(thread_pid);
 	put_pid(thread_pid);
 	exit_cred_namespaces(p);
-	add_device_randomness(&p->se.sum_exec_runtime,
-			      sizeof(p->se.sum_exec_runtime));
+	runtime = task_sum_exec_runtime(p);
+	add_device_randomness(&runtime, sizeof(runtime));
 	free_pids(post.pids);
 	release_thread(p);
 	/*
