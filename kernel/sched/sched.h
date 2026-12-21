@@ -1955,6 +1955,14 @@ struct rq {
 	unsigned int		core_pick_in_flight;
 #endif /* CONFIG_SCHED_CORE */
 
+#ifdef CONFIG_SCHED_RQSHARE
+	/*
+	 * The rq whose lock this one uses while it is in a group of runqueues
+	 * that share one, the same for the whole group; NULL if not shared.
+	 */
+	struct rq		*share;
+#endif
+
 	/* Scratch cpumask to be temporarily used under rq_lock */
 	cpumask_var_t		scratch_mask;
 
@@ -2047,6 +2055,46 @@ static inline void rq_set_donor(struct rq *rq, struct task_struct *t)
 }
 #endif
 
+#ifdef CONFIG_SCHED_RQSHARE
+DECLARE_STATIC_KEY_FALSE(__sched_rqshare_enabled);
+
+static inline bool sched_rqshare_disabled(void)
+{
+	return !static_branch_unlikely(&__sched_rqshare_enabled);
+}
+
+/*
+ * The rq whose lock @rq shares, or NULL; see rq_lockp() for when it is
+ * stable. Read once by each caller: a CPU coming online changes it under
+ * others taking the lock, see sched_rqshare_cpu_starting().
+ */
+static inline struct rq *rq_share(struct rq *rq)
+{
+	return READ_ONCE(rq->share);
+}
+#else /* !CONFIG_SCHED_RQSHARE: */
+static inline bool sched_rqshare_disabled(void)
+{
+	return true;
+}
+
+static inline struct rq *rq_share(struct rq *rq)
+{
+	return NULL;
+}
+#endif /* !CONFIG_SCHED_RQSHARE */
+
+/*
+ * Whether @rq is in a group of runqueues that share one lock. A group is
+ * made of whole cores: the online CPUs of a core are all in the same group,
+ * or all in none. So with core scheduling, the lock of a core is its
+ * group's, and core scheduling nests inside runqueue sharing.
+ */
+static inline bool sched_rqshare_enabled(struct rq *rq)
+{
+	return !sched_rqshare_disabled() && rq_share(rq);
+}
+
 #ifdef CONFIG_SCHED_CORE
 static inline struct cpumask *sched_group_span(struct sched_group *sg);
 
@@ -2078,6 +2126,13 @@ static inline bool forced_idle_rq(struct rq *rq)
  */
 static inline raw_spinlock_t *rq_lockp(struct rq *rq)
 {
+	if (!sched_rqshare_disabled()) {
+		struct rq *share = rq_share(rq);
+
+		if (share)
+			return &share->__lock;
+	}
+
 	if (sched_core_enabled(rq))
 		return &rq->core->__lock;
 
@@ -2087,6 +2142,11 @@ static inline raw_spinlock_t *rq_lockp(struct rq *rq)
 static inline raw_spinlock_t *__rq_lockp(struct rq *rq)
 	__returns_ctx_lock(rq_lockp(rq)) /* alias them */
 {
+	struct rq *share = rq_share(rq);
+
+	if (share)
+		return &share->__lock;
+
 	if (rq->core_enabled)
 		return &rq->core->__lock;
 
@@ -2213,12 +2273,24 @@ static inline bool forced_idle_rq(struct rq *rq)
 
 static inline raw_spinlock_t *rq_lockp(struct rq *rq)
 {
+	if (!sched_rqshare_disabled()) {
+		struct rq *share = rq_share(rq);
+
+		if (share)
+			return &share->__lock;
+	}
+
 	return &rq->__lock;
 }
 
 static inline raw_spinlock_t *__rq_lockp(struct rq *rq)
 	__returns_ctx_lock(rq_lockp(rq)) /* alias them */
 {
+	struct rq *share = rq_share(rq);
+
+	if (share)
+		return &share->__lock;
+
 	return &rq->__lock;
 }
 
@@ -4199,7 +4271,8 @@ static __always_inline void __class_##_name##_cleanup_ctx2(class_##_name##_t **_
 	*__UNIQUE_ID(unlock1) __cleanup(__class_##_name##_cleanup_ctx1) = (void *)(_T1),\
 	*__UNIQUE_ID(unlock2) __cleanup(__class_##_name##_cleanup_ctx2) = (void *)(_T2)
 
-static inline bool rq_order_less(struct rq *rq1, struct rq *rq2)
+/* The order of the locks of @rq1 and @rq2, each taken as its own */
+static inline bool __rq_order_less(struct rq *rq1, struct rq *rq2)
 {
 #ifdef CONFIG_SCHED_CORE
 	/*
@@ -4223,6 +4296,26 @@ static inline bool rq_order_less(struct rq *rq1, struct rq *rq2)
 	 */
 #endif /* CONFIG_SCHED_CORE */
 	return rq1->cpu < rq2->cpu;
+}
+
+static inline bool rq_order_less(struct rq *rq1, struct rq *rq2)
+{
+#ifdef CONFIG_SCHED_RQSHARE
+	struct rq *share;
+
+	/*
+	 * A runqueue that shares a lock goes by the runqueue the lock is of,
+	 * so each lock has one place in the order, whichever runqueue it is
+	 * taken through, even one of a CPU gone down with it.
+	 */
+	share = rq_share(rq1);
+	if (share)
+		rq1 = share;
+	share = rq_share(rq2);
+	if (share)
+		rq2 = share;
+#endif
+	return __rq_order_less(rq1, rq2);
 }
 
 extern void double_rq_lock(struct rq *rq1, struct rq *rq2)

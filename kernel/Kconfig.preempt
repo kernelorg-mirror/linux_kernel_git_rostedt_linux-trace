@@ -240,6 +240,12 @@ config SCHED_GOV_DESKTOP
 
 	  If unsure, say N.
 
+config SCHED_RQSHARE
+	def_bool SCHED_GOV_DESKTOP && SMP
+	help
+	  Lets groups of runqueues share one lock, beyond the SMT siblings
+	  that core scheduling has share their core's.
+
 choice
 	prompt "Default SCHED_OTHER governor"
 	default SCHED_GOV_DEFAULT_EEVDF

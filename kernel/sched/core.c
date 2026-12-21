@@ -191,6 +191,10 @@ __read_mostly unsigned int sysctl_sched_nr_migrate = SCHED_NR_MIGRATE_BREAK;
 
 __read_mostly int scheduler_running;
 
+#ifdef CONFIG_SCHED_RQSHARE
+DEFINE_STATIC_KEY_FALSE(__sched_rqshare_enabled);
+#endif
+
 #ifdef CONFIG_SCHED_CORE
 
 DEFINE_STATIC_KEY_FALSE(__sched_core_enabled);
@@ -437,6 +441,11 @@ static void sched_core_lock(int cpu, unsigned long *flags)
 	int t, i = 0;
 
 	local_irq_save(*flags);
+	/* The siblings share their group's lock: see sched_rqshare_enabled() */
+	if (sched_rqshare_enabled(cpu_rq(cpu))) {
+		raw_spin_lock(rq_lockp(cpu_rq(cpu)));
+		return;
+	}
 	for_each_cpu(t, smt_mask)
 		raw_spin_lock_nested(&cpu_rq(t)->__lock, i++);
 }
@@ -448,6 +457,11 @@ static void sched_core_unlock(int cpu, unsigned long *flags)
 	const struct cpumask *smt_mask = cpu_smt_mask(cpu);
 	int t;
 
+	if (sched_rqshare_enabled(cpu_rq(cpu))) {
+		raw_spin_unlock(rq_lockp(cpu_rq(cpu)));
+		local_irq_restore(*flags);
+		return;
+	}
 	for_each_cpu(t, smt_mask)
 		raw_spin_unlock(&cpu_rq(t)->__lock);
 	local_irq_restore(*flags);
@@ -701,7 +715,7 @@ void raw_spin_rq_lock_nested(struct rq *rq, int subclass)
 
 	/* Matches synchronize_rcu() in __sched_core_enable() */
 	preempt_disable();
-	if (sched_core_disabled()) {
+	if (sched_core_disabled() && sched_rqshare_disabled()) {
 		raw_spin_lock_nested(&rq->__lock, subclass);
 		/* preempt_count *MUST* be > 1 */
 		preempt_enable_no_resched();
@@ -728,7 +742,7 @@ bool raw_spin_rq_trylock(struct rq *rq)
 
 	/* Matches synchronize_rcu() in __sched_core_enable() */
 	preempt_disable();
-	if (sched_core_disabled()) {
+	if (sched_core_disabled() && sched_rqshare_disabled()) {
 		ret = raw_spin_trylock(&rq->__lock);
 		preempt_enable();
 		return ret;
@@ -9305,6 +9319,9 @@ void __init sched_init(void)
 		rq->core_pick_in_flight = 0;
 
 		rq->core_cookie = 0UL;
+#endif
+#ifdef CONFIG_SCHED_RQSHARE
+		rq->share = NULL;
 #endif
 #ifdef CONFIG_SCHED_CACHE
 		raw_spin_lock_init(&rq->cpu_epoch_lock);
