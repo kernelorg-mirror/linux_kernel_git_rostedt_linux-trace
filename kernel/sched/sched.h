@@ -1385,10 +1385,23 @@ static inline int rt_bandwidth_enabled(void)
 #ifdef CONFIG_SCHED_GOV_DESKTOP
 #include "skiplist.h"
 
-/* The desktop governor's per-CPU state */
+/*
+ * The desktop governor's per-CPU state. The CPUs of a group that shares a
+ * runqueue lock also share a queue: they use the queue, best_key and
+ * niffies of the rq whose lock they share, see desktop_rq_of().
+ */
 struct desktop_rq {
-	/* The runnable tasks but the running one, by deadline */
+	/* The runnable tasks but the running ones, by deadline */
 	struct skiplist		queue;
+	/*
+	 * While the CPU shares its queue, those of them that may run on this
+	 * CPU only, which the other CPUs would have to pick past
+	 */
+	struct skiplist		local;
+	/* Set while desktop_move() queues a task here to run it */
+	bool			moving;
+	/* This CPU's tasks on the queue, its own or the shared one */
+	unsigned int		nr_queue;
 	/* The first key in the queue, U64_MAX if empty; read locklessly */
 	u64			best_key;
 	/*
@@ -2100,6 +2113,19 @@ static inline bool sched_rqshare_enabled(struct rq *rq)
 {
 	return !sched_rqshare_disabled() && rq_share(rq);
 }
+
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+/*
+ * The desktop state that @rq shares with the other CPUs of its group: that
+ * of the rq whose lock it shares, else its own. Stable with @rq locked.
+ */
+static inline struct desktop_rq *desktop_rq_of(struct rq *rq)
+{
+	struct rq *share = rq_share(rq);
+
+	return share ? &share->dt : &rq->dt;
+}
+#endif
 
 #ifdef CONFIG_SCHED_CORE
 static inline struct cpumask *sched_group_span(struct sched_group *sg);
@@ -5556,11 +5582,16 @@ extern bool sched_rqshare_core_in_use(void);
 extern void sched_rqshare_apply(sched_rqshare_mask_f mask);
 extern void sched_rqshare_remove(void);
 extern bool sched_rqshare_applied(void);
+extern const struct cpumask *sched_rqshare_group(int cpu);
 #else
 static inline void sched_rqshare_enable(void) { }
 static inline void sched_rqshare_disable(void) { }
 static inline void sched_rqshare_remove(void) { }
 static inline bool sched_rqshare_applied(void) { return false; }
+static inline const struct cpumask *sched_rqshare_group(int cpu)
+{
+	return cpumask_of(cpu);
+}
 #endif
 
 struct dentry;

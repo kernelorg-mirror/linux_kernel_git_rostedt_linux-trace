@@ -72,11 +72,12 @@ static inline u64 desktop_deadline_diff(struct task_struct *p)
  * Niffies only go forward, and at no less than real time: they follow
  * rq->clock, and when that stalls they still advance by whole jiffies.
  * Both are absolute, so what one gets ahead by is not counted again when
- * the other catches up.
+ * the other catches up. A group of CPUs sharing a queue shares them, and
+ * they follow the clock of whichever CPU is furthest.
  */
 static void update_niffies(struct rq *rq)
 {
-	struct desktop_rq *dt = &rq->dt;
+	struct desktop_rq *dt = desktop_rq_of(rq);
 	long jdiff = jiffies - dt->last_jiffy;
 	u64 clock = rq_clock(rq);
 
@@ -95,7 +96,7 @@ static void desktop_slice_expired(struct rq *rq, struct task_struct *p)
 {
 	p->dt.time_slice = desktop_task_slice(p);
 	p->dt.deadline_diff = desktop_deadline_diff(p);
-	p->dt.deadline = rq->dt.niffies + p->dt.deadline_diff;
+	p->dt.deadline = desktop_rq_of(rq)->niffies + p->dt.deadline_diff;
 }
 
 /*
@@ -123,28 +124,84 @@ static inline struct task_struct *desktop_task_of(struct skiplist_node *node)
 	return container_of(node, struct task_struct, dt.node);
 }
 
-static inline void update_best_key(struct rq *rq)
+static inline void update_best_key(struct desktop_rq *dq)
 {
-	struct skiplist_node *first = skiplist_first(&rq->dt.queue);
+	struct skiplist_node *first = skiplist_first(&dq->queue);
 
-	WRITE_ONCE(rq->dt.best_key, first ? first->key : U64_MAX);
+	WRITE_ONCE(dq->best_key, first ? first->key : U64_MAX);
 }
 
+/* Whether @allowed has every online CPU of @group */
+static bool desktop_covers(const struct cpumask *group, const struct cpumask *allowed)
+{
+	const unsigned long *g = cpumask_bits(group), *a = cpumask_bits(allowed);
+	const unsigned long *o = cpumask_bits(cpu_online_mask);
+
+	for (int i = 0; i < BITS_TO_LONGS(nr_cpu_ids); i++) {
+		if (g[i] & o[i] & ~a[i])
+			return false;
+	}
+	return true;
+}
+
+/*
+ * Whether @p, queued on @rq while it shares a queue, waits on the CPU's own
+ * queue: if it may not leave the CPU, or may not run on every CPU of the
+ * group, which would have to pick past it, or if the CPU is not preferred,
+ * and so takes no task from the shared queue.
+ */
+static inline bool desktop_local(struct rq *rq, struct task_struct *p)
+{
+	int cpu = cpu_of(rq);
+
+	return p->nr_cpus_allowed == 1 || is_migration_disabled(p) ||
+	       kthread_is_per_cpu(p) || task_is_blocked(p) ||
+	       !cpu_preferred(cpu) ||
+	       !desktop_covers(sched_rqshare_group(cpu), p->cpus_ptr);
+}
+
+/*
+ * Queue @p on @rq. While @rq shares its queue, a task desktop_local() keeps
+ * on the CPU goes on its local queue instead, so that the other CPUs of the
+ * group need not pick past it: the pick looks at the first of each, and the
+ * tick pushes those that may move to an idle CPU. A task gets bound to its
+ * CPU only while it runs, and a change of its affinity queues it again, so
+ * it is on the right queue until it runs, but when a CPU comes online or
+ * stops being preferred, or the task's proxy-execution block ends, while it
+ * waits; and for the tasks of a CPU that a group forms again around (see
+ * sched_rqshare_cpu_starting()), all on the shared queue.
+ */
 static void __enqueue_desktop(struct rq *rq, struct task_struct *p)
 {
+	struct desktop_rq *dq = desktop_rq_of(rq);
 	/*
 	 * The low bits of the clock make a good enough random seed; it need
 	 * not be up to date.
 	 */
-	skiplist_insert(&rq->dt.queue, &p->dt.node, desktop_key(p),
-			rq->clock >> 10);
-	update_best_key(rq);
+	unsigned long seed = rq->clock >> 10;
+
+	p->dt.local = rq_share(rq) && desktop_local(rq, p);
+	if (p->dt.local) {
+		skiplist_insert(&rq->dt.local, &p->dt.node, desktop_key(p), seed);
+		return;
+	}
+	skiplist_insert(&dq->queue, &p->dt.node, desktop_key(p), seed);
+	rq->dt.nr_queue++;
+	update_best_key(dq);
 }
 
 static void __dequeue_desktop(struct rq *rq, struct task_struct *p)
 {
-	skiplist_delete(&rq->dt.queue, &p->dt.node);
-	update_best_key(rq);
+	struct desktop_rq *dq = desktop_rq_of(rq);
+
+	if (p->dt.local) {
+		skiplist_delete(&rq->dt.local, &p->dt.node);
+		return;
+	}
+	skiplist_delete(&dq->queue, &p->dt.node);
+	WARN_ON_ONCE(!rq->dt.nr_queue);
+	rq->dt.nr_queue--;
+	update_best_key(dq);
 }
 
 /*
@@ -364,6 +421,28 @@ static void update_curr_desktop(struct rq *rq)
 }
 
 /*
+ * As MuQSS's resched_suitable_idle(): @p, queued, or put back, on the queue
+ * @rq shares while @rq runs something else, may run at once on an idle CPU
+ * of the group, whose pick then takes it, as __schedule() has it pick even
+ * with nothing queued for it. The lock of that CPU's rq is @rq's.
+ */
+static void desktop_kick_idle(struct rq *rq, struct task_struct *p)
+{
+	struct rq *share = rq_share(rq);
+	int cpu;
+
+	for_each_cpu_and(cpu, &desktop_idle_mask, sched_rqshare_group(cpu_of(rq))) {
+		struct rq *idle = cpu_rq(cpu);
+
+		if (idle != rq && rq_share(idle) == share &&
+		    cpumask_test_cpu(cpu, p->cpus_ptr)) {
+			resched_curr(idle);
+			return;
+		}
+	}
+}
+
+/*
  * Schedstats, kept as rt keeps them: a task waits from when it is queued,
  * or put back after it ran, until it runs or is dequeued; its sleep or
  * block is timed from a sleeping dequeue to its wakeup. The generic
@@ -424,6 +503,10 @@ static void enqueue_task_desktop(struct rq *rq, struct task_struct *p, int flags
 	desktop_stats_enqueue(rq, p, flags);
 	__enqueue_desktop(rq, p);
 	p->dt.on_rq = true;
+	/* Not for a task moved here to run, see desktop_move() */
+	if (rq_share(rq) && !p->dt.local && !rq->dt.moving &&
+	    !is_idle_task(rq->curr))
+		desktop_kick_idle(rq, p);
 	/* The first desktop task on this CPU needs the fair server */
 	if (!rq->nr_gov_queued)
 		dl_server_start(&rq->fair_server);
@@ -478,20 +561,41 @@ static bool desktop_can_take(struct rq *src, struct task_struct *p, int cpu)
 }
 
 /*
+ * Move @p, queued on @src, to @rq, where it is to run. The caller holds the
+ * lock of both, and has checked desktop_can_take().
+ */
+static void desktop_move(struct rq *rq, struct rq *src, struct task_struct *p)
+{
+	struct rq_flags srf;
+
+	rq_pin_lock(src, &srf);
+	update_rq_clock(src);
+	deactivate_task(src, p, DEQUEUE_NOCLOCK);
+	set_task_cpu(p, cpu_of(rq));
+	rq_unpin_lock(src, &srf);
+
+	rq->dt.moving = true;
+	activate_task(rq, p, ENQUEUE_NOCLOCK);
+	rq->dt.moving = false;
+}
+
+/*
  * MuQSS's earliest_deadline_task(): rather than balancing load, take the
- * task with the earliest deadline from any CPU, if it is earlier than
- * @best_key. A CPU's queue is only looked at if its best key, read
+ * task with the earliest deadline from any other queue, if it is earlier
+ * than @best_key. A queue is only looked at if its best key, read
  * locklessly, is earlier, and only if its lock can be taken without
- * waiting: @rq stays locked throughout, so nothing seen here changes.
- * The queue is searched past its first task for one that may run here.
- * At most one other CPU stays locked, the one with the best task so far.
+ * waiting: @rq stays locked throughout, so nothing seen here changes. The
+ * queue is searched past its first task for one that may run here. At
+ * most one other queue stays locked, the one with the best task so far.
+ * The queue @rq shares with its group, if it does, pick_task_desktop()
+ * looked at already.
  */
 static struct task_struct *desktop_steal(struct rq *rq, u64 best_key)
 {
+	struct desktop_rq *dq = desktop_rq_of(rq), *chosen_dq;
 	struct task_struct *best = NULL;
 	struct rq *chosen = NULL;
 	int this_cpu = cpu_of(rq);
-	struct rq_flags srf;
 	int cpu;
 
 	/* A CPU going down, or not preferred, takes no more tasks, as in fair */
@@ -500,19 +604,26 @@ static struct task_struct *desktop_steal(struct rq *rq, u64 best_key)
 
 	for_each_cpu_wrap(cpu, cpu_online_mask, this_cpu + 1) {
 		struct rq *src = cpu_rq(cpu);
+		struct desktop_rq *sq = desktop_rq_of(src);
 		struct task_struct *found = NULL;
 		struct skiplist_node *node;
 
-		if (src == rq || READ_ONCE(src->dt.best_key) >= best_key)
+		/* A group is looked at once, from its first online CPU */
+		if (rq_share(src) &&
+		    cpu != cpumask_first_and(sched_rqshare_group(cpu), cpu_online_mask))
+			continue;
+		if (sq == dq || READ_ONCE(sq->best_key) >= best_key)
 			continue;
 		if (!raw_spin_rq_trylock(src))
 			continue;
 
-		for (node = skiplist_first(&src->dt.queue);
-		     node && node != &src->dt.queue.head && node->key < best_key;
+		for (node = skiplist_first(&sq->queue);
+		     node && node != &sq->queue.head && node->key < best_key;
 		     node = node->next[0]) {
-			if (desktop_can_take(src, desktop_task_of(node), this_cpu)) {
-				found = desktop_task_of(node);
+			struct task_struct *t = desktop_task_of(node);
+
+			if (desktop_can_take(task_rq(t), t, this_cpu)) {
+				found = t;
 				break;
 			}
 		}
@@ -531,34 +642,30 @@ static struct task_struct *desktop_steal(struct rq *rq, u64 best_key)
 	if (!best)
 		return NULL;
 
-	rq_pin_lock(chosen, &srf);
-	update_rq_clock(chosen);
-	/* Deadlines are in niffies, and the truth can only be the later */
-	update_niffies(chosen);
+	/*
+	 * Deadlines are in niffies, and the truth can only be the later: this
+	 * CPU's are up to date, so the other queue's need not be updated.
+	 */
 	update_niffies(rq);
-	if (chosen->dt.niffies > rq->dt.niffies)
-		rq->dt.niffies = chosen->dt.niffies;
+	chosen_dq = desktop_rq_of(chosen);
+	if (chosen_dq->niffies > dq->niffies)
+		dq->niffies = chosen_dq->niffies;
 	else
-		chosen->dt.niffies = rq->dt.niffies;
-	deactivate_task(chosen, best, DEQUEUE_NOCLOCK);
-	set_task_cpu(best, this_cpu);
-	rq_unpin_lock(chosen, &srf);
+		chosen_dq->niffies = dq->niffies;
+	desktop_move(rq, task_rq(best), best);
 	raw_spin_rq_unlock(chosen);
 
-	activate_task(rq, best, ENQUEUE_NOCLOCK);
 	return best;
 }
 
 struct task_struct *pick_task_desktop(struct rq *rq, struct rq_flags *rf)
 {
-	struct skiplist_node *first = skiplist_first(&rq->dt.queue);
-	struct task_struct *donor = rq->donor, *p = NULL, *stolen;
+	struct desktop_rq *dq = desktop_rq_of(rq);
+	struct task_struct *donor = rq->donor, *p = NULL, *t = NULL, *stolen;
+	bool preferred;
+	struct skiplist_node *node;
+	int cpu = cpu_of(rq);
 	u64 key = U64_MAX;
-
-	if (first) {
-		p = desktop_task_of(first);
-		key = first->key;
-	}
 
 	/*
 	 * This comes before put_prev_task(), so a running task that is still
@@ -571,21 +678,53 @@ struct task_struct *pick_task_desktop(struct rq *rq, struct rq_flags *rf)
 		update_curr_desktop(rq);
 		update_niffies(rq);
 		desktop_check_deadline(rq, donor);
-		if (desktop_key(donor) < key) {
-			p = donor;
-			key = desktop_key(donor);
-		}
+		p = donor;
+		key = desktop_key(donor);
+	}
+
+	/* The tasks that may run only here, while the queue is shared */
+	node = skiplist_first(&rq->dt.local);
+	if (node && node->key <= key) {
+		p = desktop_task_of(node);
+		key = node->key;
 	}
 
 	/*
-	 * Core scheduling picks for the siblings of a core together, and
-	 * needs a pick to change nothing; fair skips its newidle balance
-	 * there too.
+	 * The first queued task that may run here. In a queue shared by a
+	 * group of CPUs, that is the first one but for tasks not allowed
+	 * here, or put back by another CPU of the group but not yet switched
+	 * out; a task queued for another CPU is moved here, once no other
+	 * group's queue has an earlier one. A CPU going down, or not
+	 * preferred, takes only its own: while it shares a queue, those
+	 * queued from then on are on its local queue, see desktop_local(),
+	 * but those queued before wait on the queue, and a CPU going down
+	 * must run them for balance_push() to move them away; it looks only
+	 * while it has any. Else they are all its own. Core scheduling
+	 * picks for the siblings of a core together, and needs a pick to
+	 * change nothing; but there the queue is not shared, see
+	 * sched_rqshare_lock(), and its tasks are all this CPU's.
 	 */
-	if (!sched_core_enabled(rq)) {
-		stolen = desktop_steal(rq, key);
-		if (stolen)
-			p = stolen;
+	preferred = cpu_preferred(cpu);
+	for (node = preferred || rq->dt.nr_queue ? skiplist_first(&dq->queue) : NULL;
+	     node && node != &dq->queue.head && node->key <= key;
+	     node = node->next[0]) {
+		struct task_struct *n = desktop_task_of(node);
+		struct rq *src = task_rq(n);
+
+		if (src == rq || (preferred && desktop_can_take(src, n, cpu))) {
+			t = n;
+			key = node->key;
+			break;
+		}
+	}
+
+	stolen = sched_core_enabled(rq) ? NULL : desktop_steal(rq, key);
+	if (stolen) {
+		p = stolen;
+	} else if (t) {
+		if (task_rq(t) != rq)
+			desktop_move(rq, task_rq(t), t);
+		p = t;
 	}
 
 	/* Not set_next_task() again: keep its key current */
@@ -607,6 +746,8 @@ static void put_prev_task_desktop(struct rq *rq, struct task_struct *p,
 		desktop_check_deadline(rq, p);
 		desktop_stats_wait_start(rq, p);
 		__enqueue_desktop(rq, p);
+		if (rq_share(rq) && !p->dt.local)
+			desktop_kick_idle(rq, p);
 	}
 }
 
@@ -802,67 +943,88 @@ static unsigned long desktop_next_decay = INITIAL_JIFFIES;
  * queue it would have taken one from was locked, idles while tasks wait
  * there; and so does one a waiting task was allowed to run on by an
  * affinity change. MuQSS wakes an idle CPU when a task is preempted
- * (resched_suitable_idle()), for its pick to take one. Here, push one
- * instead: from the tick, outside of the rq lock, move the first of the
- * first few tasks waiting here that may run on an idle CPU to the
+ * (resched_suitable_idle()), for its pick to take one. Here, that is done
+ * only in a group sharing a queue, see desktop_kick_idle(); across queues,
+ * push one instead: from the tick, outside of the rq lock, move the first
+ * of the first few tasks waiting here that may run on an idle CPU to the
  * closest such CPU.
  */
 static void desktop_push_idle(struct rq *rq)
 {
 	struct cpumask *mask = this_cpu_cpumask_var_ptr(desktop_select_mask);
+	struct skiplist *queues[2] = { };
 	struct task_struct *p = NULL;
 	struct skiplist_node *node;
-	struct rq *dst;
+	struct rq *src, *dst;
 	unsigned long flags;
-	int cpu = -1, i = 0;
+	int cpu = -1, i, q;
 
-	if (!READ_ONCE(rq->dt.queue.entries) ||
-	    cpumask_empty(&desktop_idle_mask))
+	if (cpumask_empty(&desktop_idle_mask))
 		return;
 
 	local_irq_save(flags);
 
 	raw_spin_rq_lock(rq);
-	for (node = skiplist_first(&rq->dt.queue);
-	     node && node != &rq->dt.queue.head && i < 4;
-	     node = node->next[0], i++) {
-		p = desktop_task_of(node);
-		if (!desktop_can_take(rq, p, cpu_of(rq)))
+	/*
+	 * The queue a group shares is pushed from by its first online CPU
+	 * only, and may have tasks queued for its other CPUs; each CPU pushes
+	 * from its local queue.
+	 */
+	if (!rq_share(rq) ||
+	    cpu_of(rq) == cpumask_first_and(sched_rqshare_group(cpu_of(rq)),
+					    cpu_online_mask))
+		queues[0] = &desktop_rq_of(rq)->queue;
+	queues[1] = &rq->dt.local;
+	for (q = 0; q < 2 && cpu < 0; q++) {
+		if (!queues[q])
 			continue;
-		if (cpumask_and(mask, p->cpus_ptr, &desktop_idle_mask) &&
-		    cpumask_and(mask, mask, cpu_preferred_mask)) {
-			cpu = desktop_best_idle_cpu(cpu_of(rq), mask);
-			if (cpu >= 0)
-				break;
+		for (node = skiplist_first(queues[q]), i = 0;
+		     node && node != &queues[q]->head && i < 4;
+		     node = node->next[0], i++) {
+			p = desktop_task_of(node);
+			if (!desktop_can_take(task_rq(p), p, cpu_of(rq)))
+				continue;
+			if (cpumask_and(mask, p->cpus_ptr, &desktop_idle_mask) &&
+			    cpumask_and(mask, mask, cpu_preferred_mask)) {
+				cpu = desktop_best_idle_cpu(cpu_of(rq), mask);
+				if (cpu >= 0)
+					break;
+			}
 		}
 	}
-	if (cpu >= 0)
+	if (cpu >= 0) {
+		src = task_rq(p);
 		get_task_struct(p);
+	}
 	raw_spin_rq_unlock(rq);
 
 	if (cpu < 0)
 		goto out;
 
 	dst = cpu_rq(cpu);
-	double_rq_lock(rq, dst);
-	update_rq_clock(rq);
+	double_rq_lock(src, dst);
+	update_rq_clock(src);
 	update_rq_clock(dst);
-	/* Still waiting here, allowed there, there still preferred and idle? */
-	if (task_rq(p) == rq && skiplist_node_queued(&p->dt.node) &&
-	    desktop_can_take(rq, p, cpu) && cpu_preferred(cpu) &&
+	/* Still queued on @src, and @cpu allowed, preferred and idle? */
+	if (src != dst && task_rq(p) == src &&
+	    skiplist_node_queued(&p->dt.node) &&
+	    desktop_can_take(src, p, cpu) && cpu_preferred(cpu) &&
 	    !dst->nr_running && sched_core_cookie_match(dst, p)) {
-		update_niffies(rq);
+		struct desktop_rq *src_dq = desktop_rq_of(src);
+		struct desktop_rq *dst_dq = desktop_rq_of(dst);
+
+		update_niffies(src);
 		update_niffies(dst);
-		if (rq->dt.niffies > dst->dt.niffies)
-			dst->dt.niffies = rq->dt.niffies;
+		if (src_dq->niffies > dst_dq->niffies)
+			dst_dq->niffies = src_dq->niffies;
 		else
-			rq->dt.niffies = dst->dt.niffies;
-		deactivate_task(rq, p, DEQUEUE_NOCLOCK);
+			src_dq->niffies = dst_dq->niffies;
+		deactivate_task(src, p, DEQUEUE_NOCLOCK);
 		set_task_cpu(p, cpu);
 		activate_task(dst, p, ENQUEUE_NOCLOCK);
 		wakeup_preempt(dst, p, 0);
 	}
-	double_rq_unlock(rq, dst);
+	double_rq_unlock(src, dst);
 	put_task_struct(p);
 out:
 	local_irq_restore(flags);
@@ -1000,6 +1162,7 @@ void __init init_desktop_rq(struct rq *rq)
 	zalloc_cpumask_var_node(&per_cpu(desktop_select_mask, cpu_of(rq)),
 				GFP_KERNEL, cpu_to_node(cpu_of(rq)));
 	skiplist_init(&rq->dt.queue);
+	skiplist_init(&rq->dt.local);
 	rq->dt.best_key = U64_MAX;
 	rq->dt.last_jiffy = jiffies;
 }

@@ -595,6 +595,8 @@ struct sched_desktop_entity {
 	 * cleared by a DEQUEUE_SAVE dequeue.
 	 */
 	bool				on_rq;
+	/* Queued on its CPU's local queue, not on the one it shares */
+	bool				local;
 };
 #endif
 
