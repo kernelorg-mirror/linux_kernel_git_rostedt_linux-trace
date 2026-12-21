@@ -3647,6 +3647,11 @@ extern const struct sched_class desktop_sched_class;
 extern void init_desktop_rq(struct rq *rq);
 extern void update_idle_desktop(struct rq *rq, bool idle);
 extern void desktop_activate(void);
+#ifdef CONFIG_SCHED_RQSHARE
+extern sched_rqshare_mask_f desktop_share_mask(void);
+struct dentry;
+extern void desktop_debugfs_init(struct dentry *parent);
+#endif
 extern unsigned int sysctl_sched_desktop_rr_interval;
 extern void desktop_balance_trigger(struct rq *rq);
 extern unsigned long cpu_util_desktop(int cpu);

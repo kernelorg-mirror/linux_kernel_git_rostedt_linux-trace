@@ -6770,6 +6770,16 @@ Kernel parameters
 			Memory area to be used by remote processor image,
 			managed by CMA.
 
+	rqshare=	[KNL] Which CPUs share a run queue, and its lock,
+			while the desktop scheduler governor is active:
+			none, smt (the threads of a core), mc (the cores
+			sharing a cache), node or all. Default: mc.
+			Not while core scheduling is in use, and
+			PR_SCHED_CORE_CREATE fails while queues are shared.
+			See Documentation/scheduler/sched-governors.rst.
+			Format: <string>
+			Depends on CONFIG_SCHED_GOV_DESKTOP and CONFIG_SMP.
+
 	rseq_debug=	[KNL] Enable or disable restartable sequence
 			debug mode. Defaults to CONFIG_RSEQ_DEBUG_DEFAULT_ENABLE.
 			Format: <bool>
