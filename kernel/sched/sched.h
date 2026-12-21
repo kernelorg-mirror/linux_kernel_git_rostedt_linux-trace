@@ -113,11 +113,13 @@ struct cpuidle_state;
  * sched_gov_call() checks that under lockdep, with or without
  * CONFIG_SCHED_GOVERNORS, so that a wrong caller is caught early.
  *
- * There are two exceptions. The fork-time ops are called preemptible on a
- * new task through sched_gov_call_fork(): a switch is kept out of them by
+ * There are three exceptions. The fork-time ops are called preemptible on
+ * a new task through sched_gov_call_fork(): a switch is kept out of them by
  * the count of forks in progress instead. The debug output ops are called
  * from any context through sched_gov_call_debug(), which disables
- * preemption itself when there can be a switch.
+ * preemption itself when there can be a switch. The task group ops are
+ * called preemptible through sched_gov_call_tg(): a switch is kept out of
+ * them by the count of task groups and sched_gov_tg_rwsem.
  */
 #ifdef CONFIG_SCHED_GOV_DEFAULT_EEVDF
 # define sched_gov_default_pick_task			pick_task_fair
@@ -135,6 +137,13 @@ struct cpuidle_state;
 # define sched_gov_default_init_task			init_fair_task
 # define sched_gov_default_init_task_fork		init_fair_task_fork
 # define sched_gov_default_init_task_new		init_fair_task_new
+# define sched_gov_default_alloc_tg			alloc_fair_sched_group
+# define sched_gov_default_online_tg			online_fair_sched_group
+# define sched_gov_default_unregister_tg		unregister_fair_sched_group
+# define sched_gov_default_free_tg			free_fair_sched_group
+# define sched_gov_default_set_shares			sched_group_set_shares_fair
+# define sched_gov_default_set_idle			sched_group_set_idle_fair
+# define sched_gov_default_set_bandwidth		tg_set_cfs_bandwidth_fair
 # define sched_gov_default_print_sysctl		print_fair_sysctl
 # define sched_gov_default_print_cpu			print_cfs_stats
 # define sched_gov_default_print_task_header		print_fair_task_header
@@ -798,15 +807,125 @@ extern int alloc_fair_sched_group(struct task_group *tg, struct task_group *pare
 extern void online_fair_sched_group(struct task_group *tg);
 extern void unregister_fair_sched_group(struct task_group *tg);
 extern void __sched_cgroup_mode_update(int mode);
-#else /* !CONFIG_FAIR_GROUP_SCHED: */
-static inline void free_fair_sched_group(struct task_group *tg) { }
-static inline int alloc_fair_sched_group(struct task_group *tg, struct task_group *parent)
+extern int sched_group_set_shares_fair(struct task_group *tg, unsigned long shares);
+extern int sched_group_set_idle_fair(struct task_group *tg, long idle);
+
+/*
+ * The task group ops are called preemptible, or from RCU callbacks (also
+ * preemptible on PREEMPT_RT), never on the root group. A switch is kept out
+ * of an op on a live autogroup by sched_gov_tg_rwsem, and out of one on any
+ * other group by that group being counted in sched_gov_tgs. With lockdep,
+ * sched_gov_check_tg() checks the root group is not passed, and that the
+ * rwsem is held for a live autogroup.
+ */
+#ifdef CONFIG_LOCKDEP
+extern void sched_gov_check_tg(struct task_group *tg);
+#else
+static inline void sched_gov_check_tg(struct task_group *tg) { }
+#endif
+
+#define sched_gov_call_tg(tg, op, ...)					\
+({									\
+	sched_gov_check_tg(tg);						\
+	__sched_gov_op(op)(__VA_ARGS__);				\
+})
+
+DECLARE_SCHED_GOV_OP(alloc_tg);
+DECLARE_SCHED_GOV_OP(online_tg);
+DECLARE_SCHED_GOV_OP(unregister_tg);
+DECLARE_SCHED_GOV_OP(free_tg);
+DECLARE_SCHED_GOV_OP(set_shares);
+DECLARE_SCHED_GOV_OP(set_idle);
+
+/*
+ * The governor's state for task group @tg (never the root group), through
+ * its life:
+ *
+ * alloc_tg	 sched_create_group(): allocate and initialize the per-CPU
+ *		 state, under @parent; GFP_KERNEL. Return 0 on failure. free_tg
+ *		 follows, also after a successful alloc_tg when another part of
+ *		 the group failed to allocate, with no online or unregister.
+ *		 A governor other than server may leave tg->cfs_rq NULL: see
+ *		 tg_has_cfs_state().
+ * online_tg	 sched_online_group(): the group is on the task_groups list;
+ *		 attach the per-CPU state to the runqueues.
+ * unregister_tg sched_unregister_group(), an RCU grace period after the
+ *		 group was unlinked: detach it from the runqueues. Also called
+ *		 for a group that was never onlined, when cgroup creation fails
+ *		 after css_alloc, from the css_free work.
+ * free_tg	 sched_free_group(), another grace period later, or on a
+ *		 failure in sched_create_group(): free it.
+ * set_shares	 cpu.weight, cpu.shares, autogroup nice: set its weight.
+ * set_idle	 cpu.idle: make it SCHED_IDLE-like (1) or not (0).
+ *
+ * set_shares and set_idle are called with cpu_weight_mutex held. They
+ * validate their value and return 0 or the -errno the writer sees; core has
+ * already refused the root group.
+ */
+static __always_inline int sched_gov_alloc_tg(struct task_group *tg,
+					      struct task_group *parent)
 {
-       return 1;
+	return sched_gov_call_tg(tg, alloc_tg, tg, parent);
 }
-static inline void online_fair_sched_group(struct task_group *tg) { }
-static inline void unregister_fair_sched_group(struct task_group *tg) { }
+
+static __always_inline void sched_gov_online_tg(struct task_group *tg)
+{
+	sched_gov_call_tg(tg, online_tg, tg);
+}
+
+static __always_inline void sched_gov_unregister_tg(struct task_group *tg)
+{
+	sched_gov_call_tg(tg, unregister_tg, tg);
+}
+
+static __always_inline void sched_gov_free_tg(struct task_group *tg)
+{
+	sched_gov_call_tg(tg, free_tg, tg);
+}
+
+static __always_inline int sched_gov_set_shares(struct task_group *tg,
+						unsigned long shares)
+{
+	return sched_gov_call_tg(tg, set_shares, tg, shares);
+}
+
+static __always_inline int sched_gov_set_idle(struct task_group *tg, long idle)
+{
+	return sched_gov_call_tg(tg, set_idle, tg, idle);
+}
+#else /* !CONFIG_FAIR_GROUP_SCHED: */
+static inline void sched_gov_free_tg(struct task_group *tg) { }
+static inline int sched_gov_alloc_tg(struct task_group *tg, struct task_group *parent)
+{
+	return 1;
+}
+
+static inline void sched_gov_online_tg(struct task_group *tg) { }
+static inline void sched_gov_unregister_tg(struct task_group *tg) { }
 #endif /* !CONFIG_FAIR_GROUP_SCHED */
+
+#ifdef CONFIG_CFS_BANDWIDTH
+extern void tg_set_cfs_bandwidth_fair(struct task_group *tg, u64 period,
+				      u64 quota, u64 burst);
+
+DECLARE_SCHED_GOV_OP(set_bandwidth);
+
+/*
+ * sched_gov_set_bandwidth - apply @tg's new CPU bandwidth limit
+ *
+ * From cpu.max (cpu.cfs_*_us on v1), once core has checked the values and
+ * that they fit the hierarchy. @period and @quota (RUNTIME_INF for no
+ * limit) and @burst are in ns. Called with cpus_read_lock() and
+ * cpu_max_mutex held; preemptible.
+ */
+static __always_inline void sched_gov_set_bandwidth(struct task_group *tg,
+						    u64 period, u64 quota,
+						    u64 burst)
+{
+	lockdep_assert_cpus_held();
+	sched_gov_call_tg(tg, set_bandwidth, tg, period, quota, burst);
+}
+#endif
 
 extern void __refill_cfs_bandwidth_runtime(struct cfs_bandwidth *cfs_b);
 extern void start_cfs_bandwidth(struct cfs_bandwidth *cfs_b);
@@ -2662,6 +2781,17 @@ struct cfs_tg_state {
 static inline struct cfs_rq *tg_cfs_rq(struct task_group *tg, int cpu)
 {
 	return per_cpu_ptr(tg->cfs_rq, cpu);
+}
+
+/*
+ * Whether @tg has fair state. A governor other than server may allocate
+ * none for the groups created under it, leaving tg->cfs_rq NULL (see
+ * alloc_tg). Code outside the governor ops that reaches the cfs_rq or se of
+ * any group, whichever governor is active, must check this first.
+ */
+static inline bool tg_has_cfs_state(struct task_group *tg)
+{
+	return tg->cfs_rq;
 }
 
 static inline struct sched_entity *tg_se(struct task_group *tg, int cpu)

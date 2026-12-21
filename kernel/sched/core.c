@@ -9567,7 +9567,7 @@ static inline void alloc_uclamp_sched_group(struct task_group *tg,
 
 static void sched_free_group(struct task_group *tg)
 {
-	free_fair_sched_group(tg);
+	sched_gov_free_tg(tg);
 	free_rt_sched_group(tg);
 	autogroup_free(tg);
 	kmem_cache_free(task_group_cache, tg);
@@ -9581,7 +9581,7 @@ static void sched_free_group_rcu(struct rcu_head *rcu)
 
 static void sched_unregister_group(struct task_group *tg)
 {
-	unregister_fair_sched_group(tg);
+	sched_gov_unregister_tg(tg);
 	unregister_rt_sched_group(tg);
 	/*
 	 * We have to wait for yet another RCU grace period to expire, as
@@ -9589,6 +9589,64 @@ static void sched_unregister_group(struct task_group *tg)
 	 */
 	call_rcu(&tg->rcu, sched_free_group_rcu);
 }
+
+#ifdef CONFIG_FAIR_GROUP_SCHED
+DEFINE_SCHED_GOV_OP(alloc_tg);
+DEFINE_SCHED_GOV_OP(online_tg);
+DEFINE_SCHED_GOV_OP(unregister_tg);
+DEFINE_SCHED_GOV_OP(free_tg);
+DEFINE_SCHED_GOV_OP(set_shares);
+DEFINE_SCHED_GOV_OP(set_idle);
+
+#ifdef CONFIG_LOCKDEP
+/* See sched_gov_call_tg() */
+void sched_gov_check_tg(struct task_group *tg)
+{
+	lockdep_assert_once(tg != &root_task_group);
+#if defined(CONFIG_SCHED_GOVERNORS) && defined(CONFIG_SCHED_AUTOGROUP)
+	/*
+	 * A live autogroup, which a switch would rebuild. Before alloc_tg
+	 * returns tg->autogroup is not set yet, and once the last reference
+	 * is dropped the group is no longer live: it is counted again from
+	 * autogroup_destroy(), and no op runs on it before then.
+	 */
+	if (task_group_is_autogroup(tg) && kref_read(&tg->autogroup->kref))
+		lockdep_assert_once(lockdep_is_held(&sched_gov_tg_rwsem));
+#endif
+}
+#endif
+
+/*
+ * The root group has no governor state of its own to set, and nothing
+ * keeps a governor switch out of an op on it (sched_gov_call_tg()), so
+ * refuse it here, before the op.
+ */
+int sched_group_set_shares_locked(struct task_group *tg, unsigned long shares)
+{
+	lockdep_assert_held(&cpu_weight_mutex);
+
+	if (tg == &root_task_group)
+		return -EINVAL;
+
+	return sched_gov_set_shares(tg, shares);
+}
+
+int sched_group_set_shares(struct task_group *tg, unsigned long shares)
+{
+	guard(mutex)(&cpu_weight_mutex);
+	return sched_group_set_shares_locked(tg, shares);
+}
+
+int sched_group_set_idle(struct task_group *tg, long idle)
+{
+	lockdep_assert_held(&cpu_weight_mutex);
+
+	if (tg == &root_task_group)
+		return -EINVAL;
+
+	return sched_gov_set_idle(tg, idle);
+}
+#endif
 
 /* allocate runqueue etc for a new task group */
 struct task_group *sched_create_group(struct task_group *parent)
@@ -9602,7 +9660,7 @@ struct task_group *sched_create_group(struct task_group *parent)
 	/* Until the end of sched_free_group(), also on the error path below */
 	sched_gov_tg_created();
 
-	if (!alloc_fair_sched_group(tg, parent))
+	if (!sched_gov_alloc_tg(tg, parent))
 		goto err;
 
 	if (!alloc_rt_sched_group(tg, parent))
@@ -9633,7 +9691,7 @@ void sched_online_group(struct task_group *tg, struct task_group *parent)
 	list_add_rcu(&tg->siblings, &parent->children);
 	spin_unlock_irqrestore(&task_group_lock, flags);
 
-	online_fair_sched_group(tg);
+	sched_gov_online_tg(tg);
 }
 
 /* RCU callback to free various structures associated with a task group */
@@ -10042,9 +10100,8 @@ static int __cfs_schedulable(struct task_group *tg, u64 period, u64 runtime);
 static int tg_set_cfs_bandwidth(struct task_group *tg,
 				u64 period_us, u64 quota_us, u64 burst_us)
 {
-	int i, ret = 0, runtime_enabled, runtime_was_enabled;
-	struct cfs_bandwidth *cfs_b = &tg->cfs_bandwidth;
 	u64 period, quota, burst;
+	int ret;
 
 	period = (u64)period_us * NSEC_PER_USEC;
 
@@ -10059,50 +10116,12 @@ static int tg_set_cfs_bandwidth(struct task_group *tg,
 	if (ret)
 		return ret;
 
-	runtime_enabled = quota != RUNTIME_INF;
-	runtime_was_enabled = cfs_b->quota != RUNTIME_INF;
-	/*
-	 * If we need to toggle cfs_bandwidth_used, off->on must occur
-	 * before making related changes, and on->off must occur afterwards
-	 */
-	if (runtime_enabled && !runtime_was_enabled)
-		cfs_bandwidth_usage_inc();
-
-	scoped_guard (raw_spinlock_irq, &cfs_b->lock) {
-		cfs_b->period = ns_to_ktime(period);
-		cfs_b->quota = quota;
-		cfs_b->burst = burst;
-
-		__refill_cfs_bandwidth_runtime(cfs_b);
-
-		/*
-		 * Restart the period timer (if active) to handle new
-		 * period expiry:
-		 */
-		if (runtime_enabled)
-			start_cfs_bandwidth(cfs_b);
-	}
-
-	for_each_online_cpu(i) {
-		struct cfs_rq *cfs_rq = tg_cfs_rq(tg, i);
-		struct rq *rq = cfs_rq->rq;
-
-		guard(rq_lock_irq)(rq);
-
-		cfs_rq->runtime_enabled = runtime_enabled;
-		cfs_rq->runtime_remaining = 1;
-
-		if (cfs_rq->throttled) {
-			update_rq_clock(rq);
-			unthrottle_cfs_rq(cfs_rq);
-		}
-	}
-
-	if (runtime_was_enabled && !runtime_enabled)
-		cfs_bandwidth_usage_dec();
+	sched_gov_set_bandwidth(tg, period, quota, burst);
 
 	return 0;
 }
+
+DEFINE_SCHED_GOV_OP(set_bandwidth);
 
 static u64 tg_get_cfs_period(struct task_group *tg)
 {
@@ -10235,9 +10254,11 @@ static int cpu_cfs_stat_show(struct seq_file *sf, void *v)
 		u64 ws = 0;
 		int i;
 
-		for_each_possible_cpu(i) {
-			stats = __schedstats_from_se(tg_se(tg, i));
-			ws += schedstat_val(stats->wait_sum);
+		if (tg_has_cfs_state(tg)) {
+			for_each_possible_cpu(i) {
+				stats = __schedstats_from_se(tg_se(tg, i));
+				ws += schedstat_val(stats->wait_sum);
+			}
 		}
 
 		seq_printf(sf, "wait_sum %llu\n", ws);
@@ -10253,6 +10274,9 @@ static u64 throttled_time_self(struct task_group *tg)
 {
 	int i;
 	u64 total = 0;
+
+	if (!tg_has_cfs_state(tg))
+		return 0;
 
 	for_each_possible_cpu(i) {
 		total += READ_ONCE(tg_cfs_rq(tg, i)->throttled_clock_self_time);
