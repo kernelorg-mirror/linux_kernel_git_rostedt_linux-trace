@@ -1470,6 +1470,67 @@ static void sched_show_numa(struct task_struct *p, struct seq_file *m)
 #endif /* CONFIG_NUMA_BALANCING */
 }
 
+#define P_SCHEDSTAT(F)  __PS(#F, schedstat_val(p->stats.F))
+#define PN_SCHEDSTAT(F) __PSN(#F, schedstat_val(p->stats.F))
+
+/*
+ * Fair's fields of /proc/<pid>/sched, see sched_gov_print_task_sched():
+ * what only fair keeps up, in the parts of the file where it always was.
+ */
+void print_fair_task_sched(struct seq_file *m, struct task_struct *p,
+			   enum sched_gov_task_part part)
+{
+	switch (part) {
+	case SCHED_GOV_TASK_EXEC:
+		PN(se.vruntime);
+		break;
+	case SCHED_GOV_TASK_SLICE:
+		PN_SCHEDSTAT(slice_max);
+		break;
+	case SCHED_GOV_TASK_MIGRATIONS:
+		P_SCHEDSTAT(nr_failed_migrations_affine);
+		P_SCHEDSTAT(nr_failed_migrations_running);
+		P_SCHEDSTAT(nr_failed_migrations_hot);
+		P_SCHEDSTAT(nr_forced_migrations);
+		break;
+	case SCHED_GOV_TASK_WAKEUPS:
+		P_SCHEDSTAT(nr_wakeups_affine);
+		P_SCHEDSTAT(nr_wakeups_affine_attempts);
+		break;
+	case SCHED_GOV_TASK_ENTITY:
+		P(se.load.weight);
+		P(se.avg.load_sum);
+		P(se.avg.runnable_sum);
+		P(se.avg.util_sum);
+		P(se.avg.load_avg);
+		P(se.avg.runnable_avg);
+		P(se.avg.util_avg);
+		P(se.avg.last_update_time);
+		PM(se.avg.util_est, ~UTIL_AVG_UNCHANGED);
+		break;
+	case SCHED_GOV_TASK_NUMA:
+		/* NUMA balancing is driven from fair's tick */
+		sched_show_numa(p, m);
+		break;
+	}
+}
+
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+/*
+ * The desktop governor's: its virtual deadline, how far ahead it was set,
+ * and what is left of the time slice. It keeps none of fair's.
+ */
+void print_desktop_task_sched(struct seq_file *m, struct task_struct *p,
+			      enum sched_gov_task_part part)
+{
+	if (part != SCHED_GOV_TASK_ENTITY)
+		return;
+	PN(dt.deadline);
+	PN(dt.deadline_diff);
+	PN(dt.time_slice);
+}
+#endif
+
 void proc_sched_show_task(struct task_struct *p, struct pid_namespace *ns,
 						  struct seq_file *m)
 {
@@ -1481,11 +1542,8 @@ void proc_sched_show_task(struct task_struct *p, struct pid_namespace *ns,
 		"---------------------------------------------------------"
 		"----------\n");
 
-#define P_SCHEDSTAT(F)  __PS(#F, schedstat_val(p->stats.F))
-#define PN_SCHEDSTAT(F) __PSN(#F, schedstat_val(p->stats.F))
-
 	PN(se.exec_start);
-	PN(se.vruntime);
+	sched_gov_print_task_sched(m, p, SCHED_GOV_TASK_EXEC);
 	PN(se.sum_exec_runtime);
 
 	nr_switches = p->nvcsw + p->nivcsw;
@@ -1503,24 +1561,20 @@ void proc_sched_show_task(struct task_struct *p, struct pid_namespace *ns,
 		PN_SCHEDSTAT(sleep_max);
 		PN_SCHEDSTAT(block_max);
 		PN_SCHEDSTAT(exec_max);
-		PN_SCHEDSTAT(slice_max);
+		sched_gov_print_task_sched(m, p, SCHED_GOV_TASK_SLICE);
 		PN_SCHEDSTAT(wait_max);
 		PN_SCHEDSTAT(wait_sum);
 		P_SCHEDSTAT(wait_count);
 		PN_SCHEDSTAT(iowait_sum);
 		P_SCHEDSTAT(iowait_count);
-		P_SCHEDSTAT(nr_failed_migrations_affine);
-		P_SCHEDSTAT(nr_failed_migrations_running);
-		P_SCHEDSTAT(nr_failed_migrations_hot);
-		P_SCHEDSTAT(nr_forced_migrations);
+		sched_gov_print_task_sched(m, p, SCHED_GOV_TASK_MIGRATIONS);
 		P_SCHEDSTAT(nr_migrations_cpu_non_preferred);
 		P_SCHEDSTAT(nr_wakeups);
 		P_SCHEDSTAT(nr_wakeups_sync);
 		P_SCHEDSTAT(nr_wakeups_migrate);
 		P_SCHEDSTAT(nr_wakeups_local);
 		P_SCHEDSTAT(nr_wakeups_remote);
-		P_SCHEDSTAT(nr_wakeups_affine);
-		P_SCHEDSTAT(nr_wakeups_affine_attempts);
+		sched_gov_print_task_sched(m, p, SCHED_GOV_TASK_WAKEUPS);
 
 		avg_atom = p->se.sum_exec_runtime;
 		if (nr_switches)
@@ -1548,15 +1602,7 @@ void proc_sched_show_task(struct task_struct *p, struct pid_namespace *ns,
 	__PS("nr_voluntary_switches", p->nvcsw);
 	__PS("nr_involuntary_switches", p->nivcsw);
 
-	P(se.load.weight);
-	P(se.avg.load_sum);
-	P(se.avg.runnable_sum);
-	P(se.avg.util_sum);
-	P(se.avg.load_avg);
-	P(se.avg.runnable_avg);
-	P(se.avg.util_avg);
-	P(se.avg.last_update_time);
-	PM(se.avg.util_est, ~UTIL_AVG_UNCHANGED);
+	sched_gov_print_task_sched(m, p, SCHED_GOV_TASK_ENTITY);
 #ifdef CONFIG_UCLAMP_TASK
 	__PS("uclamp.min", p->uclamp_req[UCLAMP_MIN].value);
 	__PS("uclamp.max", p->uclamp_req[UCLAMP_MAX].value);
@@ -1574,8 +1620,6 @@ void proc_sched_show_task(struct task_struct *p, struct pid_namespace *ns,
 #ifdef CONFIG_SCHED_CLASS_EXT
 	__PS("ext.enabled", task_on_scx(p));
 #endif
-#undef PN_SCHEDSTAT
-#undef P_SCHEDSTAT
 
 	{
 		unsigned int this_cpu = raw_smp_processor_id();
@@ -1586,8 +1630,11 @@ void proc_sched_show_task(struct task_struct *p, struct pid_namespace *ns,
 		__PS("clock-delta", t1-t0);
 	}
 
-	sched_show_numa(p, m);
+	sched_gov_print_task_sched(m, p, SCHED_GOV_TASK_NUMA);
 }
+
+#undef PN_SCHEDSTAT
+#undef P_SCHEDSTAT
 
 void proc_sched_set_task(struct task_struct *p)
 {

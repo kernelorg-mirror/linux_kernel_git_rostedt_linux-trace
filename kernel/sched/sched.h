@@ -152,6 +152,7 @@ struct cpuidle_state;
 #define sched_gov_server_print_cpu			print_cfs_stats
 #define sched_gov_server_print_task_header		print_fair_task_header
 #define sched_gov_server_print_task			print_fair_task
+#define sched_gov_server_print_task_sched		print_fair_task_sched
 #define sched_gov_server_cpu_util			cpu_util_cfs
 #define sched_gov_server_cpu_util_boost			cpu_util_cfs_boost
 
@@ -177,6 +178,7 @@ struct cpuidle_state;
 #define sched_gov_desktop_print_cpu			print_desktop_stats
 #define sched_gov_desktop_print_task_header		print_desktop_task_header
 #define sched_gov_desktop_print_task			print_desktop_task
+#define sched_gov_desktop_print_task_sched		print_desktop_task_sched
 #define sched_gov_desktop_nohz_balance_enter_idle	sched_gov_desktop_nop_cpu
 #define sched_gov_desktop_nohz_run_idle_balance		sched_gov_desktop_nop_cpu
 #define sched_gov_desktop_nohz_balance_exit_idle	sched_gov_desktop_nop_rq
@@ -4389,10 +4391,35 @@ extern void print_fair_sysctl(struct seq_file *m);
 extern void print_fair_task_header(struct seq_file *m);
 extern void print_fair_task(struct seq_file *m, struct task_struct *p);
 
+/*
+ * The parts of /proc/<pid>/sched where a governor prints its fields, in
+ * the order of the file: after se.exec_start (EXEC), after exec_max
+ * (SLICE), before nr_migrations_cpu_non_preferred (MIGRATIONS), after
+ * nr_wakeups_remote (WAKEUPS), its per-task state (ENTITY) and at the end
+ * (NUMA). SLICE, MIGRATIONS and WAKEUPS are among the schedstats, and
+ * only printed while they are enabled.
+ */
+enum sched_gov_task_part {
+	SCHED_GOV_TASK_EXEC,
+	SCHED_GOV_TASK_SLICE,
+	SCHED_GOV_TASK_MIGRATIONS,
+	SCHED_GOV_TASK_WAKEUPS,
+	SCHED_GOV_TASK_ENTITY,
+	SCHED_GOV_TASK_NUMA,
+};
+
+extern void print_fair_task_sched(struct seq_file *m, struct task_struct *p,
+				  enum sched_gov_task_part part);
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+extern void print_desktop_task_sched(struct seq_file *m, struct task_struct *p,
+				     enum sched_gov_task_part part);
+#endif
+
 DECLARE_SCHED_GOV_OP(print_sysctl);
 DECLARE_SCHED_GOV_OP(print_cpu);
 DECLARE_SCHED_GOV_OP(print_task_header);
 DECLARE_SCHED_GOV_OP(print_task);
+DECLARE_SCHED_GOV_OP(print_task_sched);
 
 /*
  * The governor's debug output, in /sys/kernel/debug/sched/debug and the
@@ -4427,6 +4454,21 @@ static __always_inline void sched_gov_print_task(struct seq_file *m,
 						 struct task_struct *p)
 {
 	sched_gov_call_debug(print_task, m, p);
+}
+
+/*
+ * The governor's fields of /proc/<pid>/sched, in @part of the file (see
+ * enum sched_gov_task_part), for any task, whatever its class, without the
+ * task's rq lock. Print only what the governor keeps up: the fields of
+ * another governor go stale while it is not active, and are left out
+ * rather than shown stale. Each part is a call of its own, so a read of
+ * the file racing a switch may mix the two governors' fields.
+ */
+static __always_inline void
+sched_gov_print_task_sched(struct seq_file *m, struct task_struct *p,
+			   enum sched_gov_task_part part)
+{
+	sched_gov_call_debug(print_task_sched, m, p, part);
 }
 
 extern void print_rt_stats(struct seq_file *m, int cpu);
