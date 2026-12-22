@@ -364,11 +364,64 @@ static void update_curr_desktop(struct rq *rq)
 }
 
 /*
+ * Schedstats, kept as rt keeps them: a task waits from when it is queued,
+ * or put back after it ran, until it runs or is dequeued; its sleep or
+ * block is timed from a sleeping dequeue to its wakeup. The generic
+ * helpers also emit the sched_stat_{wait,sleep,iowait,blocked} events. A
+ * task moved to another CPU is migrating while it is dequeued and queued
+ * again, and the helpers carry its wait across. As with rt, a change to
+ * the running task (a save and restore around it) and the proxy putting
+ * back its donor each count a wait of about zero.
+ */
+static inline void desktop_stats_wait_start(struct rq *rq, struct task_struct *p)
+{
+	if (schedstat_enabled())
+		__update_stats_wait_start(rq, p, &p->stats);
+}
+
+static inline void desktop_stats_wait_end(struct rq *rq, struct task_struct *p)
+{
+	if (schedstat_enabled())
+		__update_stats_wait_end(rq, p, &p->stats);
+}
+
+static inline void desktop_stats_enqueue(struct rq *rq, struct task_struct *p,
+					 int flags)
+{
+	if (!schedstat_enabled())
+		return;
+	if (flags & ENQUEUE_WAKEUP)
+		__update_stats_enqueue_sleeper(rq, p, &p->stats);
+	__update_stats_wait_start(rq, p, &p->stats);
+}
+
+static inline void desktop_stats_dequeue(struct rq *rq, struct task_struct *p,
+					 int flags)
+{
+	unsigned int state;
+
+	if (!schedstat_enabled())
+		return;
+	/* Waiting: on a queue, not running and not the proxy's donor */
+	if (skiplist_node_queued(&p->dt.node))
+		__update_stats_wait_end(rq, p, &p->stats);
+	if (!(flags & DEQUEUE_SLEEP))
+		return;
+	state = READ_ONCE(p->__state);
+	if (state & TASK_INTERRUPTIBLE)
+		__schedstat_set(p->stats.sleep_start, rq_clock(rq));
+	if (state & TASK_UNINTERRUPTIBLE)
+		__schedstat_set(p->stats.block_start, rq_clock(rq));
+}
+
+/*
  * The running task is off the queue, as with MuQSS: set_next_task takes
  * it off and put_prev_task puts it back if it is still runnable.
  */
 static void enqueue_task_desktop(struct rq *rq, struct task_struct *p, int flags)
 {
+	check_schedstat_required();
+	desktop_stats_enqueue(rq, p, flags);
 	__enqueue_desktop(rq, p);
 	p->dt.on_rq = true;
 	/* The first desktop task on this CPU needs the fair server */
@@ -385,6 +438,7 @@ static bool dequeue_task_desktop(struct rq *rq, struct task_struct *p, int flags
 {
 	if (task_current_donor(rq, p))
 		update_curr_desktop(rq);
+	desktop_stats_dequeue(rq, p, flags);
 	if (skiplist_node_queued(&p->dt.node))
 		__dequeue_desktop(rq, p);
 	p->dt.on_rq = false;
@@ -551,6 +605,7 @@ static void put_prev_task_desktop(struct rq *rq, struct task_struct *p,
 	if (p->dt.on_rq) {
 		update_niffies(rq);
 		desktop_check_deadline(rq, p);
+		desktop_stats_wait_start(rq, p);
 		__enqueue_desktop(rq, p);
 	}
 }
@@ -562,8 +617,10 @@ static void set_next_task_desktop(struct rq *rq, struct task_struct *p,
 	if (type == SNT_REPICK)
 		return;
 
-	if (skiplist_node_queued(&p->dt.node))
+	if (skiplist_node_queued(&p->dt.node)) {
+		desktop_stats_wait_end(rq, p);
 		__dequeue_desktop(rq, p);
+	}
 	p->se.exec_start = rq_clock_task(rq);
 	WRITE_ONCE(rq->dt.curr_key, desktop_key(p));
 	/* Up to now this CPU ran something else */
