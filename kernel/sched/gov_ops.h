@@ -32,6 +32,9 @@ SCHED_GOV_OP(print_cpu, void, (struct seq_file *m, int cpu), (m, cpu))
 SCHED_GOV_OP(print_task_header, void, (struct seq_file *m), (m))
 SCHED_GOV_OP(print_task, void,
 	     (struct seq_file *m, struct task_struct *p), (m, p))
+SCHED_GOV_OP(print_task_sched, void,
+	     (struct seq_file *m, struct task_struct *p,
+	      enum sched_gov_task_part part), (m, p, part))
 
 #ifdef CONFIG_NO_HZ_COMMON
 SCHED_GOV_OP(nohz_balance_enter_idle, void, (int cpu), (cpu))

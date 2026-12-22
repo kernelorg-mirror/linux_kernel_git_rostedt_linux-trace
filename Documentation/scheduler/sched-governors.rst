@@ -82,6 +82,14 @@ a governor switched back to finds it as it last left it.
 
 Accounting outside the scheduler, such as CPU time, is not affected.
 
+``/proc/<pid>/sched`` shows the fields every governor keeps up for every
+task, such as its run time, migrations, switches and wait and sleep
+statistics, and only the fields the active governor keeps up: under the
+server governor, a task's vruntime, load weight and load averages, the
+statistics of fair's load balancing and wakeup placement, and the state
+of NUMA balancing; under another governor, that governor's own. Tools
+that read the file see different fields under each governor.
+
 
 When a switch fails
 ===================
