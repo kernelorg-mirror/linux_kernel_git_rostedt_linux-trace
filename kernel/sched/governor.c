@@ -429,12 +429,12 @@ int __cold sched_gov_fork_wait(void)
 
 static void sched_gov_fork_gate_close(void)
 {
-	static_branch_enable(&sched_gov_fork_gate);
+	static_branch_enable_cpuslocked(&sched_gov_fork_gate);
 }
 
 static void sched_gov_fork_gate_open(void)
 {
-	static_branch_disable(&sched_gov_fork_gate);
+	static_branch_disable_cpuslocked(&sched_gov_fork_gate);
 	/* A fork that sees the new seq sees the gate open, or a later switch's */
 	smp_wmb();
 	WRITE_ONCE(sched_gov_fork_gate_seq, sched_gov_fork_gate_seq + 1);
@@ -487,6 +487,13 @@ static int sched_gov_switch(const struct sched_governor *gov)
 	if (sched_gov_share_mask)
 		sched_rqshare_enable();
 #endif
+	/*
+	 * CPU hotplug waits for the switch, from before the gate closes to
+	 * after it opens: a hotplug that starts in between would otherwise
+	 * hold up the next stop_machine(), and every user fork with it, for
+	 * as long as it takes.
+	 */
+	cpus_read_lock();
 	/* New forks wait until the switch is over, the ones on drain */
 	sched_gov_fork_gate_close();
 	do {
@@ -505,12 +512,14 @@ static int sched_gov_switch(const struct sched_governor *gov)
 		ret = autogroup_switch_prepare(gov);
 		if (ret)
 			break;
-		ret = stop_machine(sched_gov_switch_stopped, (void *)gov, NULL);
+		ret = stop_machine_cpuslocked(sched_gov_switch_stopped,
+					      (void *)gov, NULL);
 		if (!ret)
 			break;
 		autogroup_switch_finish(false);
 	} while (ret == -EAGAIN && ++tries < SCHED_GOV_SWITCH_TRIES);
 	sched_gov_fork_gate_open();
+	cpus_read_unlock();
 	/* Forks need not wait for the old autogroups' groups to be freed */
 	if (!ret)
 		autogroup_switch_finish(true);
