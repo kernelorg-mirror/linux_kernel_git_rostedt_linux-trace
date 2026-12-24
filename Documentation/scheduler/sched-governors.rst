@@ -139,8 +139,11 @@ returns once the switch is done, or fails::
 The file is in debugfs, so it is not a stable ABI.
 
 The ``sched_governor=`` boot parameter switches to the named governor
-during boot, at ``core_initcall()`` time. An unknown name, or a switch
-that fails, keeps the default governor, with a warning in the kernel log.
+during boot, at ``core_initcall()`` time. Without it, the default chosen
+in Kconfig ("Default SCHED_OTHER governor") is switched to the same way:
+the kernel always starts on server, which cannot fail. An unknown name
+selects the Kconfig default, and a switch that fails keeps server, each
+with a warning in the kernel log.
 
 Switching to the active governor is allowed. It does everything a switch
 to another governor does.
