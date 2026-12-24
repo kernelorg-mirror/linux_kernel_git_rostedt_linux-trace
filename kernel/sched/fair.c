@@ -3600,6 +3600,15 @@ static void numa_migrate_preferred(struct task_struct *p)
 	interval = min(interval, msecs_to_jiffies(p->numa_scan_period) / 16);
 	p->numa_migrate_retry = jiffies + interval;
 
+	/*
+	 * Moving a task to its memory takes fair's load figures, and keeping
+	 * it there fair's load balancer. Under another governor only its
+	 * memory moves: the hinting faults migrate pages to the node the task
+	 * runs on.
+	 */
+	if (sched_gov_class() != &fair_sched_class)
+		return;
+
 	/* Success if task is already running on preferred CPU */
 	if (task_node(p) == p->numa_preferred_nid)
 		return;
@@ -4595,7 +4604,7 @@ void init_numa_balancing(u64 clone_flags, struct task_struct *p)
 /*
  * Drive the periodic memory faults..
  */
-static void task_tick_numa(struct rq *rq, struct task_struct *curr)
+static __always_inline void __task_tick_numa(struct rq *rq, struct task_struct *curr)
 {
 	struct callback_head *work = &curr->numa_work;
 	u64 period, now;
@@ -4623,6 +4632,15 @@ static void task_tick_numa(struct rq *rq, struct task_struct *curr)
 		if (!time_before(jiffies, curr->mm->numa_next_scan))
 			task_work_add(curr, work, TWA_RESUME);
 	}
+}
+
+/*
+ * The desktop governor's tick calls this: the scan is the same whichever
+ * governor runs the task, see numa_migrate_preferred().
+ */
+void task_tick_numa(struct rq *rq, struct task_struct *curr)
+{
+	__task_tick_numa(rq, curr);
 }
 
 static void update_scan_period(struct task_struct *p, int new_cpu)
@@ -4661,7 +4679,7 @@ static void update_scan_period(struct task_struct *p, int new_cpu)
 
 #else /* !CONFIG_NUMA_BALANCING: */
 
-static void task_tick_numa(struct rq *rq, struct task_struct *curr)
+static inline void __task_tick_numa(struct rq *rq, struct task_struct *curr)
 {
 }
 
@@ -15429,7 +15447,7 @@ static void task_tick_fair(struct rq *rq, struct task_struct *curr, int queued)
 		return;
 
 	if (static_branch_unlikely(&sched_numa_balancing))
-		task_tick_numa(rq, curr);
+		__task_tick_numa(rq, curr);
 
 	task_tick_cache(rq, curr);
 

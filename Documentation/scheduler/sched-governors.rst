@@ -120,12 +120,20 @@ Autogroups have no effect either, but are rebuilt by a switch back.
 The CPU frequency is chosen from the time each CPU spent running
 desktop tasks, tracked per CPU as it is for real-time tasks.
 
-There is no NUMA balancing: tasks are not moved, nor their memory
-migrated, toward the node they use most, and the NUMA balancing state
-of tasks is left as it was. ``/proc/<pid>/sched`` shows, instead of the
-server governor's fields, each task's virtual deadline
-(``dt.deadline``), how far ahead it was set (``dt.deadline_diff``) and
-what is left of its time slice (``dt.time_slice``), all in ms.
+NUMA balancing scans tasks' memory from desktop's tick, as from the
+server governor's, and migrates memory to the node the task runs on.
+Tasks are not moved toward the node holding their memory: that needs
+the server governor's load balancer. On a machine with several NUMA
+nodes, the scan's hinting faults and migrations can cost a game with a
+large working set as much as half of its 1% low frame rate, under
+either governor; ``numa_balancing=disable`` on the kernel command line,
+or ``kernel.numa_balancing=0``, turns it off. On a machine with one
+node it does not run.
+
+``/proc/<pid>/sched`` shows, instead of the server governor's fields,
+each task's virtual deadline (``dt.deadline``), how far ahead it was set
+(``dt.deadline_diff``) and what is left of its time slice
+(``dt.time_slice``), all in ms, and the state of NUMA balancing.
 
 
 Configuration
@@ -197,7 +205,8 @@ task, such as its run time, migrations, switches and wait and sleep
 statistics, and only the fields the active governor keeps up: under the
 server governor, a task's vruntime, load weight and load averages, the
 statistics of fair's load balancing and wakeup placement, and the state
-of NUMA balancing; under another governor, that governor's own. Tools
+of NUMA balancing; under another governor, that governor's own, and
+under the desktop governor the state of NUMA balancing too. Tools
 that read the file see different fields under each governor.
 
 
