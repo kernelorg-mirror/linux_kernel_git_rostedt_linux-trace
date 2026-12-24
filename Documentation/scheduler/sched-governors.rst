@@ -87,8 +87,16 @@ with ``rqshare=none``) and switch to the server governor and back.
 
 Unlike MuQSS, it schedules only ``SCHED_NORMAL``, ``SCHED_BATCH`` and
 ``SCHED_IDLE`` tasks: real-time and deadline tasks stay in their own
-classes, and ``SCHED_ISO`` does not exist. Time slices end on the tick
-only.
+classes, and ``SCHED_ISO`` does not exist.
+
+As with MuQSS's high-resolution expiry, a time slice ends on time, with
+the scheduler's high-resolution timer tick (the ``HRTICK_DESKTOP``
+feature in ``/sys/kernel/debug/sched/features``, on by default). Without
+high-resolution timers, or with the feature off, slices end on the
+tick: up to a tick late, or half a tick early. The hrtick costs a timer
+reprogram on each switch to a desktop task; the server governor's own
+hrtick (``HRTICK``) is on by default only where the architecture defers
+that reprogram (``CONFIG_HRTIMER_REARM_DEFERRED``).
 
 As with the server governor, the fair server runs desktop tasks on a
 CPU that real-time tasks keep busy, 50ms of every second by default

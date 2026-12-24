@@ -4250,6 +4250,13 @@ static inline bool hrtick_enabled_dl(struct rq *rq)
 	return sched_feat(HRTICK_DL) && hrtick_enabled(rq);
 }
 
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+static inline bool hrtick_enabled_desktop(struct rq *rq)
+{
+	return sched_feat(HRTICK_DESKTOP) && hrtick_enabled(rq);
+}
+#endif
+
 extern void hrtick_start(struct rq *rq, u64 delay);
 static inline bool hrtick_active(struct rq *rq)
 {
@@ -4259,6 +4266,7 @@ static inline bool hrtick_active(struct rq *rq)
 #else /* !CONFIG_SCHED_HRTICK: */
 static inline bool hrtick_enabled_fair(struct rq *rq) { return false; }
 static inline bool hrtick_enabled_dl(struct rq *rq) { return false; }
+static inline bool hrtick_enabled_desktop(struct rq *rq) { return false; }
 static inline bool hrtick_enabled(struct rq *rq) { return false; }
 #endif /* !CONFIG_SCHED_HRTICK */
 
