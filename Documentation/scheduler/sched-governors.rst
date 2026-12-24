@@ -256,7 +256,10 @@ While a switch is trying, new forks wait for it (see above): no task in
 user space, real-time tasks included, can fork for as long as the switch
 takes, which is up to about a second when forks already in progress keep
 it retrying. A real-time task that forks then waits on the task doing the
-switch, whatever that task's priority.
+switch, whatever that task's priority. CPU hotplug waits for the switch
+too, for as long, and while a hotplug waits, so does anything else that
+takes the CPU hotplug lock, such as a static key change or a move of a
+task to another cgroup.
 
 Most of the time a switch takes, but not the time the CPUs are stopped,
 goes to updating the static calls, and, with autogroups, to building the
