@@ -72,6 +72,10 @@ SCHED_FEAT(HRTICK_DL, true)
 SCHED_FEAT(HRTICK, false)
 SCHED_FEAT(HRTICK_DL, false)
 #endif
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+/* The desktop governor ends time slices with the hrtick, not the tick */
+SCHED_FEAT(HRTICK_DESKTOP, true)
+#endif
 
 /*
  * Decrement CPU capacity based on time not spent running tasks

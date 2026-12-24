@@ -999,12 +999,34 @@ static void put_prev_task_desktop(struct rq *rq, struct task_struct *p,
 	}
 }
 
+/*
+ * End @p's slice with the hrtick, when it can: on time, rather than at the
+ * first tick after (see set_next_task_desktop()). The hrtick calls
+ * task_tick_desktop() with @queued set, which ends a slice that is used
+ * up, or arms the hrtick again for what is left of it.
+ */
+static bool desktop_hrtick_start(struct rq *rq, struct task_struct *p)
+{
+#ifdef CONFIG_SCHED_HRTICK
+	if (hrtick_enabled_desktop(rq)) {
+		hrtick_start(rq, max_t(s64, p->dt.time_slice, 0));
+		return true;
+	}
+#endif
+	return false;
+}
+
 static void set_next_task_desktop(struct rq *rq, struct task_struct *p,
 				  enum snt_e type)
 {
-	/* The running task picked again: it was never put back */
-	if (type == SNT_REPICK)
+	/*
+	 * The running task picked again: it was never put back, but
+	 * pick_task_desktop() may have given it a new slice.
+	 */
+	if (type == SNT_REPICK) {
+		desktop_hrtick_start(rq, p);
 		return;
+	}
 
 	if (skiplist_node_queued(&p->dt.node)) {
 		desktop_stats_wait_end(rq, p);
@@ -1016,14 +1038,16 @@ static void set_next_task_desktop(struct rq *rq, struct task_struct *p,
 	update_gov_rq_load_avg(rq_clock_pelt(rq), rq, 0);
 
 	/*
-	 * The tick is the only thing that ends a slice. A task that starts
-	 * in the first half of a tick period is not allowed to run into the
-	 * second half of the next one, so the tick takes half a tick off its
-	 * slice when it decides whether the slice is used up. Only ticks that
-	 * find a desktop task running stamp last_tick: the first slice after
-	 * the CPU ran something else, or nothing, gets no dither.
+	 * Without the hrtick, the tick is the only thing that ends a slice. A
+	 * task that starts in the first half of a tick period is not allowed
+	 * to run into the second half of the next one, so the tick takes half
+	 * a tick off its slice when it decides whether the slice is used up.
+	 * Only ticks that find a desktop task running stamp last_tick, not
+	 * the hrtick: the first slice after the CPU ran something else, or
+	 * nothing, gets no dither.
 	 */
-	if (rq_clock(rq) - rq->dt.last_tick > TICK_NSEC / 2)
+	if (desktop_hrtick_start(rq, p) ||
+	    rq_clock(rq) - rq->dt.last_tick > TICK_NSEC / 2)
 		rq->dt.dither = 0;
 	else
 		rq->dt.dither = TICK_NSEC / 2;
@@ -1034,6 +1058,22 @@ static void task_tick_desktop(struct rq *rq, struct task_struct *curr, int queue
 {
 	update_curr_desktop(rq);
 	update_niffies(rq);
+
+	if (queued) {
+		/*
+		 * The hrtick, armed for the end of the slice in wall time. The
+		 * slice is charged in task time, which falls behind wall time by
+		 * the irq and steal time taken meanwhile, when those are
+		 * accounted: end the slice if it is used up, else arm the
+		 * hrtick again for what is left.
+		 */
+		if (curr->dt.time_slice < (s64)DESKTOP_RESCHED_NS)
+			resched_curr(rq);
+		else
+			desktop_hrtick_start(rq, curr);
+		return;
+	}
+
 	rq->dt.last_tick = rq_clock(rq);
 	update_gov_rq_load_avg(rq_clock_pelt(rq), rq, 1);
 	cpufreq_update_util(rq, 0);
