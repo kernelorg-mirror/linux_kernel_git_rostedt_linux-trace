@@ -1280,7 +1280,7 @@ static const char *sched_tunable_scaling_names[] = {
 void print_desktop_sysctl(struct seq_file *m)
 {
 	SEQ_printf(m, "  .%-40s: %u\n", "sysctl_sched_desktop_rr_interval",
-		   sysctl_sched_desktop_rr_interval);
+		   READ_ONCE(sysctl_sched_desktop_rr_interval));
 }
 
 void print_desktop_stats(struct seq_file *m, int cpu)

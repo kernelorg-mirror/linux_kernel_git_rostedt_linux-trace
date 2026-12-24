@@ -24,8 +24,10 @@
 
 /*
  * The time slice every task gets, whatever its nice value, in ms. Tasks of
- * the same nice value take turns at this interval.
+ * the same nice value take turns at this interval. Set with rr_interval=
+ * at boot or through debugfs; a task gets a new value with its next slice.
  */
+#define DESKTOP_RR_INTERVAL_MAX		1000
 unsigned int sysctl_sched_desktop_rr_interval __read_mostly = 6;
 
 /*
@@ -61,7 +63,7 @@ static inline u64 desktop_task_slice(struct task_struct *p)
 	if (p->req_slice)
 		return clamp_t(u64, p->req_slice, NSEC_PER_MSEC / 10,
 			       NSEC_PER_MSEC * 100);
-	return (u64)sysctl_sched_desktop_rr_interval * NSEC_PER_MSEC;
+	return (u64)READ_ONCE(sysctl_sched_desktop_rr_interval) * NSEC_PER_MSEC;
 }
 
 static inline u64 desktop_deadline_diff(struct task_struct *p)
@@ -377,12 +379,67 @@ static const struct file_operations desktop_rqshare_fops = {
 	.release	= single_release,
 };
 
+#endif /* CONFIG_SCHED_RQSHARE */
+
+static int __init desktop_rr_interval_setup(char *str)
+{
+	unsigned int ms;
+
+	if (kstrtouint(str, 0, &ms) || !ms || ms > DESKTOP_RR_INTERVAL_MAX) {
+		pr_warn("sched: rr_interval=%s not in 1-%d, keeping %u\n", str,
+			DESKTOP_RR_INTERVAL_MAX, sysctl_sched_desktop_rr_interval);
+		return 1;
+	}
+	sysctl_sched_desktop_rr_interval = ms;
+	return 1;
+}
+__setup("rr_interval=", desktop_rr_interval_setup);
+
+static int desktop_rr_interval_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "%u\n", READ_ONCE(sysctl_sched_desktop_rr_interval));
+	return 0;
+}
+
+static ssize_t desktop_rr_interval_write(struct file *filp, const char __user *ubuf,
+					 size_t cnt, loff_t *ppos)
+{
+	unsigned int ms;
+	int ret;
+
+	ret = kstrtouint_from_user(ubuf, cnt, 0, &ms);
+	if (ret)
+		return ret;
+	if (!ms || ms > DESKTOP_RR_INTERVAL_MAX)
+		return -EINVAL;
+	WRITE_ONCE(sysctl_sched_desktop_rr_interval, ms);
+
+	*ppos += cnt;
+	return cnt;
+}
+
+static int desktop_rr_interval_open(struct inode *inode, struct file *filp)
+{
+	return single_open(filp, desktop_rr_interval_show, NULL);
+}
+
+static const struct file_operations desktop_rr_interval_fops = {
+	.open		= desktop_rr_interval_open,
+	.read		= seq_read,
+	.write		= desktop_rr_interval_write,
+	.llseek		= seq_lseek,
+	.release	= single_release,
+};
+
 void __init desktop_debugfs_init(struct dentry *parent)
 {
+	debugfs_create_file("desktop_rr_interval", 0644, parent, NULL,
+			    &desktop_rr_interval_fops);
+#ifdef CONFIG_SCHED_RQSHARE
 	debugfs_create_file("desktop_rqshare", 0644, parent, NULL,
 			    &desktop_rqshare_fops);
+#endif
 }
-#endif /* CONFIG_SCHED_RQSHARE */
 
 /* How far apart two CPUs are, the closest first */
 enum desktop_locality {

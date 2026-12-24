@@ -6780,6 +6780,14 @@ Kernel parameters
 			Format: <string>
 			Depends on CONFIG_SCHED_GOV_DESKTOP and CONFIG_SMP.
 
+	rr_interval=	[KNL] The time slice, in ms, of the desktop scheduler
+			governor: every task gets it, whatever its nice
+			value. Range 1-1000, default 6. Can be changed at
+			run time in /sys/kernel/debug/sched/desktop_rr_interval.
+			See Documentation/scheduler/sched-governors.rst.
+			Format: <integer>
+			Depends on CONFIG_SCHED_GOV_DESKTOP.
+
 	rseq_debug=	[KNL] Enable or disable restartable sequence
 			debug mode. Defaults to CONFIG_RSEQ_DEBUG_DEFAULT_ENABLE.
 			Format: <bool>
