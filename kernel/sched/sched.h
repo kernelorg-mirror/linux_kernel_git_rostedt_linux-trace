@@ -3257,6 +3257,12 @@ extern union sched_feat_key sched_feat_keys[__SCHED_FEAT_NR];
 extern struct static_key_false sched_numa_balancing;
 extern struct static_key_false sched_schedstats;
 
+#ifdef CONFIG_NUMA_BALANCING
+void task_tick_numa(struct rq *rq, struct task_struct *curr);
+#else
+static inline void task_tick_numa(struct rq *rq, struct task_struct *curr) { }
+#endif
+
 static inline u64 global_rt_period(void)
 {
 	return (u64)sysctl_sched_rt_period * NSEC_PER_USEC;

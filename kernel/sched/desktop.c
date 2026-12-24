@@ -1037,6 +1037,10 @@ static void task_tick_desktop(struct rq *rq, struct task_struct *curr, int queue
 
 	if (curr->dt.time_slice - (s64)rq->dt.dither < (s64)DESKTOP_RESCHED_NS)
 		resched_curr(rq);
+
+	/* As fair: NUMA balancing scans from the tick, not the hrtick */
+	if (static_branch_unlikely(&sched_numa_balancing))
+		task_tick_numa(rq, curr);
 }
 
 /*

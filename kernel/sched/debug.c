@@ -1518,7 +1518,6 @@ void print_fair_task_sched(struct seq_file *m, struct task_struct *p,
 		PM(se.avg.util_est, ~UTIL_AVG_UNCHANGED);
 		break;
 	case SCHED_GOV_TASK_NUMA:
-		/* NUMA balancing is driven from fair's tick */
 		sched_show_numa(p, m);
 		break;
 	}
@@ -1532,6 +1531,11 @@ void print_fair_task_sched(struct seq_file *m, struct task_struct *p,
 void print_desktop_task_sched(struct seq_file *m, struct task_struct *p,
 			      enum sched_gov_task_part part)
 {
+	if (part == SCHED_GOV_TASK_NUMA) {
+		/* NUMA balancing scans from desktop's tick too */
+		sched_show_numa(p, m);
+		return;
+	}
 	if (part != SCHED_GOV_TASK_ENTITY)
 		return;
 	PN(dt.deadline);
