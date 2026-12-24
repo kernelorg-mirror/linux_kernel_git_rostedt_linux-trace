@@ -556,7 +556,17 @@ static const struct sched_governor *sched_gov_find(const char *name)
 	return NULL;
 }
 
-/* sched_governor= on the command line: the governor to switch to at boot */
+/*
+ * The governor to switch to at boot: sched_governor= on the command line,
+ * else the default chosen in Kconfig. Every op starts out calling server,
+ * which cannot fail; any other governor is switched to here, before user
+ * space runs.
+ */
+#ifdef CONFIG_SCHED_GOV_DEFAULT_DESKTOP
+# define SCHED_GOV_BOOT_DEFAULT		"desktop"
+#else
+# define SCHED_GOV_BOOT_DEFAULT		"server"
+#endif
 static char sched_gov_boot[16] __initdata;
 
 static int __init sched_gov_setup(char *str)
@@ -568,19 +578,18 @@ __setup("sched_governor=", sched_gov_setup);
 
 static int __init sched_gov_boot_switch(void)
 {
-	const struct sched_governor *gov;
+	const struct sched_governor *gov = NULL;
 
-	if (!sched_gov_boot[0])
-		return 0;
-
-	gov = sched_gov_find(sched_gov_boot);
-	if (!gov) {
-		pr_warn("sched: unknown governor '%s', keeping %s\n",
-			sched_gov_boot, sched_gov_cur->name);
-		return 0;
+	if (sched_gov_boot[0]) {
+		gov = sched_gov_find(sched_gov_boot);
+		if (!gov)
+			pr_warn("sched: unknown governor '%s', using the default, %s\n",
+				sched_gov_boot, SCHED_GOV_BOOT_DEFAULT);
 	}
+	if (!gov)
+		gov = sched_gov_find(SCHED_GOV_BOOT_DEFAULT);
 	if (gov != sched_gov_cur && sched_gov_switch(gov))
-		pr_warn("sched: sched_governor=%s not honoured, keeping %s\n",
+		pr_warn("sched: governor %s not honoured at boot, keeping %s\n",
 			gov->name, sched_gov_cur->name);
 	return 0;
 }

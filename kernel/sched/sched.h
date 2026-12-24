@@ -102,8 +102,8 @@ struct cpuidle_state;
  * called from core through sched_gov_<op>() wrappers. Each op is declared
  * with DECLARE_SCHED_GOV_OP(op) and listed in gov_ops.h. Each governor
  * maps every op to one of its functions, as sched_gov_server_<op> below
- * does, and an op starts out calling sched_gov_default(op), the function
- * of the default governor chosen in Kconfig.
+ * does, and an op starts out calling sched_gov_default(op), the server
+ * governor's function.
  *
  * Without CONFIG_SCHED_GOVERNORS an op is a direct call to that function.
  * With it, an op is a static call named sched_gov_<op> (the symbols are
@@ -195,9 +195,12 @@ struct cpuidle_state;
 #define sched_gov_desktop_set_bandwidth			sched_group_set_bandwidth_desktop
 #endif
 
-#ifdef CONFIG_SCHED_GOV_DEFAULT_EEVDF
-# define sched_gov_default(x)			sched_gov_server_##x
-#endif
+/*
+ * Every op starts out calling the server governor, which cannot fail. A
+ * different default chosen in Kconfig (only with CONFIG_SCHED_GOVERNORS)
+ * is switched to during boot, as sched_governor= is.
+ */
+#define sched_gov_default(x)			sched_gov_server_##x
 
 #ifdef CONFIG_SCHED_GOVERNORS
 # define DECLARE_SCHED_GOV_OP(op)					\

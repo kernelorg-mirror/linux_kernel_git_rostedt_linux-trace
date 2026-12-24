@@ -6818,7 +6818,8 @@ Kernel parameters
 			class that runs SCHED_NORMAL, SCHED_BATCH and
 			SCHED_IDLE tasks, during boot. The governors built in
 			are listed in /sys/kernel/debug/sched/governors.
-			An unknown name keeps the default governor.
+			Without it, or with an unknown name, the default
+			chosen in Kconfig is used.
 			See Documentation/scheduler/sched-governors.rst.
 			Format: <string>
 			Depends on CONFIG_SCHED_GOVERNORS.

@@ -252,12 +252,23 @@ choice
 	help
 	  The governor that schedules SCHED_NORMAL, SCHED_BATCH and
 	  SCHED_IDLE tasks. Without SCHED_GOVERNORS it is the only one built
-	  in; with it, it is the one in use at boot.
+	  in; with it, it is the one in use at boot. sched_governor= on the
+	  command line overrides it.
 
 config SCHED_GOV_DEFAULT_EEVDF
 	bool "EEVDF"
 	help
 	  The Earliest Eligible Virtual Deadline First scheduler, the fair
-	  scheduling class.
+	  scheduling class: the "server" governor.
+
+config SCHED_GOV_DEFAULT_DESKTOP
+	bool "Desktop (MuQSS)"
+	depends on SCHED_GOV_DESKTOP
+	help
+	  The "desktop" governor, for interactive and gaming workloads.
+	  The kernel starts on EEVDF and switches to desktop during boot
+	  (at core_initcall time), before user space runs, as with
+	  sched_governor=desktop. EEVDF stays available, as the "server"
+	  governor, at boot through sched_governor=server or at run time.
 
 endchoice
