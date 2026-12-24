@@ -656,7 +656,7 @@ static const struct file_operations sched_gov_fops = {
 void __init sched_gov_debugfs_init(struct dentry *parent)
 {
 	debugfs_create_file("governors", 0644, parent, NULL, &sched_gov_fops);
-#ifdef CONFIG_SCHED_RQSHARE
+#ifdef CONFIG_SCHED_GOV_DESKTOP
 	desktop_debugfs_init(parent);
 #endif
 }
