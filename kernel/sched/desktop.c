@@ -702,6 +702,69 @@ static void desktop_kick_idle(struct rq *rq, struct task_struct *p)
 }
 
 /*
+ * End @p's slice with the hrtick, when it can: on time, rather than at the
+ * first tick after (see set_next_task_desktop()). The hrtick calls
+ * task_tick_desktop() with @queued set, which ends a slice that is used
+ * up, or arms the hrtick again for what is left of it.
+ *
+ * Only while a task waits on a queue this CPU picks from: with none, the
+ * end of the slice only gives @p a new one and a later deadline, which the
+ * tick does as well, and a task queued later arms it, see
+ * desktop_hrtick_update(). A task waiting on another CPU's queue is that
+ * CPU's to run at the end of its own slice. Arming it for nothing costs a
+ * timer interrupt per slice, which in a guest is an exit to the host or
+ * two: with short slices, enough to slow a task running alone by a third.
+ */
+static bool desktop_hrtick_start(struct rq *rq, struct task_struct *p)
+{
+#ifdef CONFIG_SCHED_HRTICK
+	/*
+	 * A nohz_full CPU sharing a queue may have its tick stopped while
+	 * tasks wait on the group's queue: sched_can_stop_tick() counts the
+	 * tasks queued for this CPU only. There, arm the hrtick always.
+	 */
+	if (hrtick_enabled_desktop(rq) &&
+	    (skiplist_first(&desktop_rq_of(rq)->queue) ||
+	     skiplist_first(&rq->dt.local) ||
+	     (rq_share(rq) && tick_nohz_full_cpu(cpu_of(rq))))) {
+		hrtick_start(rq, max_t(s64, p->dt.time_slice, 0));
+		return true;
+	}
+#endif
+	return false;
+}
+
+/*
+ * @p was queued on @rq: arm the hrtick for the rest of the running task's
+ * slice, if it is not armed already. As fair's hrtick_update(). In a group
+ * sharing a queue, only for @rq: the other CPUs of the group see @p at
+ * their next tick, or when they next switch tasks; on a nohz_full CPU,
+ * whose tick may be stopped, the hrtick is armed anyway.
+ */
+static void desktop_hrtick_update(struct rq *rq, struct task_struct *p)
+{
+#ifdef CONFIG_SCHED_HRTICK
+	struct task_struct *donor = rq->donor;
+
+	/*
+	 * hrtick_schedule_exit() cancels the hrtick only on a switch to
+	 * idle, so an active one may be left from an earlier slice, armed
+	 * for at most a slice from then, and is left as it is: when it
+	 * fires, task_tick_desktop() ends this slice if it is used up, or
+	 * arms the hrtick again for what is left of it.
+	 */
+	if (donor == p || donor->sched_class != &desktop_sched_class ||
+	    !hrtick_enabled_desktop(rq) || hrtick_active(rq))
+		return;
+
+	update_curr_desktop(rq);
+	/* The hrtick ends the slice now, on time: no dither, as at its start */
+	if (desktop_hrtick_start(rq, donor))
+		rq->dt.dither = 0;
+#endif
+}
+
+/*
  * Schedstats, kept as rt keeps them: a task waits from when it is queued,
  * or put back after it ran, until it runs or is dequeued; its sleep or
  * block is timed from a sleeping dequeue to its wakeup. The generic
@@ -766,6 +829,8 @@ static void enqueue_task_desktop(struct rq *rq, struct task_struct *p, int flags
 	if (rq_share(rq) && !p->dt.local && !rq->dt.moving &&
 	    !is_idle_task(rq->curr))
 		desktop_kick_idle(rq, p);
+	if (!rq->dt.moving)
+		desktop_hrtick_update(rq, p);
 	/* The first desktop task on this CPU needs the fair server */
 	if (!rq->nr_gov_queued)
 		dl_server_start(&rq->fair_server);
@@ -1008,23 +1073,6 @@ static void put_prev_task_desktop(struct rq *rq, struct task_struct *p,
 		if (rq_share(rq) && !p->dt.local)
 			desktop_kick_idle(rq, p);
 	}
-}
-
-/*
- * End @p's slice with the hrtick, when it can: on time, rather than at the
- * first tick after (see set_next_task_desktop()). The hrtick calls
- * task_tick_desktop() with @queued set, which ends a slice that is used
- * up, or arms the hrtick again for what is left of it.
- */
-static bool desktop_hrtick_start(struct rq *rq, struct task_struct *p)
-{
-#ifdef CONFIG_SCHED_HRTICK
-	if (hrtick_enabled_desktop(rq)) {
-		hrtick_start(rq, max_t(s64, p->dt.time_slice, 0));
-		return true;
-	}
-#endif
-	return false;
 }
 
 static void set_next_task_desktop(struct rq *rq, struct task_struct *p,
