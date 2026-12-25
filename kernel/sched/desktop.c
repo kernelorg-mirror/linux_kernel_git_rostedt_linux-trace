@@ -26,9 +26,20 @@
  * The time slice every task gets, whatever its nice value, in ms. Tasks of
  * the same nice value take turns at this interval. Set with rr_interval=
  * at boot or through debugfs; a task gets a new value with its next slice.
+ *
+ * Shorter than MuQSS's 6ms. A task whose slice runs out gets a deadline
+ * later than those of most queued tasks, and waits while each of them runs
+ * up to the rest of its slice. In a parallel build, compilers that wake
+ * from short sleeps keep their earlier deadlines and queue ahead again, so
+ * with 6ms the wait outlasts the period of a periodic task such as audio
+ * at 5.3ms. The wait shrinks with the slice.
+ *
+ * Without the hrtick, only the tick ends a slice: below HZ=500 a turn then
+ * lasts about a tick, and nice levels get closer to equal shares than
+ * the ratios below give. Set rr_interval to a tick or more there.
  */
 #define DESKTOP_RR_INTERVAL_MAX		1000
-unsigned int sysctl_sched_desktop_rr_interval __read_mostly = 6;
+unsigned int sysctl_sched_desktop_rr_interval __read_mostly = 2;
 
 /*
  * How far ahead a task's deadline is set, relative to nice -20, in 128ths:
