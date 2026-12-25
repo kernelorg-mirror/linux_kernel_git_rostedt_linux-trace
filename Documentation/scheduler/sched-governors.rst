@@ -30,7 +30,7 @@ The desktop governor
 
 Each CPU queues its runnable tasks in a skip list ordered by virtual
 deadline, and runs the earliest. Every task gets the same time slice,
-6ms by default, or the slice it asked for with ``sched_setattr()``; when
+2ms by default, or the slice it asked for with ``sched_setattr()``; when
 it runs out, the task gets a new one and a deadline that far ahead of the
 current time, scaled by its nice value, 10% more per nice level. The
 deadlines share out the CPU: nice 19 gets about 3% of what nice 0 gets.
@@ -43,7 +43,9 @@ The time slice, ``rr_interval``, is set in ms (1 to 1000) with
 ``rr_interval=`` at boot, or at run time through
 ``/sys/kernel/debug/sched/desktop_rr_interval``; a task gets the new
 value with its next slice. A shorter interval gives lower latency between
-tasks of the same nice value, a longer one less switching.
+tasks of the same nice value, a longer one less switching. Without the
+hrtick, only the tick ends a slice; with ``HZ`` below 500, set the
+interval to a tick or more, or nice levels get closer to equal shares.
 
 There is no load balancer. When a CPU picks a task, it takes the
 earliest deadline from any CPU's queue it can lock without waiting, if
