@@ -1089,8 +1089,16 @@ static void task_tick_desktop(struct rq *rq, struct task_struct *curr, int queue
 	update_gov_rq_load_avg(rq_clock_pelt(rq), rq, 1);
 	cpufreq_update_util(rq, 0);
 
-	if (curr->dt.time_slice - (s64)rq->dt.dither < (s64)DESKTOP_RESCHED_NS)
+	/*
+	 * With the dither, the slice is over while up to half a tick of it
+	 * is left: use it up, so that pick_task_desktop() renews it, rather
+	 * than picking the task again with what is left, to run to the next
+	 * tick.
+	 */
+	if (curr->dt.time_slice - (s64)rq->dt.dither < (s64)DESKTOP_RESCHED_NS) {
+		curr->dt.time_slice = 0;
 		resched_curr(rq);
+	}
 
 	/* As fair: NUMA balancing scans from the tick, not the hrtick */
 	if (static_branch_unlikely(&sched_numa_balancing))
