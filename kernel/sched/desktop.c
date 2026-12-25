@@ -222,7 +222,9 @@ static void __dequeue_desktop(struct rq *rq, struct task_struct *p)
 /*
  * The CPUs running their idle task, kept by the update_idle op while the
  * governor is active and cleared when it becomes active. Read locklessly:
- * it is a hint for placing woken tasks.
+ * it is a hint for placing woken tasks. desktop_queued_for_idle() reads a
+ * CPU's bit under that CPU's rq lock, where the CPU's own updates cannot
+ * race with it.
  */
 static struct cpumask desktop_idle_mask;
 
@@ -885,6 +887,29 @@ static bool desktop_can_take(struct rq *src, struct task_struct *p, int cpu)
 }
 
 /*
+ * Whether @p, queued for another CPU, waits for that CPU to leave idle: a
+ * task queued for that CPU while it idled, whose pick it then is, one woken
+ * there (select_task_rq_desktop()) or pushed there (desktop_push_idle()).
+ * A CPU whose current task stays runnable does not take such a task:
+ * taking it leaves the CPU's own task to wait in its place instead, beside
+ * the idle CPU, which then finds nothing to do, and with short slices the
+ * tasks take turns at that, one waiting after every end of a slice. Any
+ * other task is taken: one put back by a preempted CPU is queued for a busy
+ * CPU; an idle CPU of its group may be kicked for it (desktop_kick_idle())
+ * and takes whichever task is left, and one outside the group is not woken
+ * for it. The caller holds the lock of @p's rq, which in a group sharing a
+ * queue is every member's; update_idle_desktop() for task_cpu(@p) runs
+ * under it, so neither task_cpu(@p) nor its bit changes here, but for
+ * desktop_activate() clearing the whole mask, after which @p is taken.
+ */
+static bool desktop_queued_for_idle(struct task_struct *p)
+{
+	int cpu = task_cpu(p);
+
+	return cpumask_test_cpu(cpu, &desktop_idle_mask) && cpu_preferred(cpu);
+}
+
+/*
  * Move @p, queued on @src, to @rq, where it is to run. The caller holds the
  * lock of both, and has checked desktop_can_take().
  */
@@ -912,9 +937,11 @@ static void desktop_move(struct rq *rq, struct rq *src, struct task_struct *p)
  * queue is searched past its first task for one that may run here. At
  * most one other queue stays locked, the one with the best task so far.
  * The queue @rq shares with its group, if it does, pick_task_desktop()
- * looked at already.
+ * looked at already. @runs_on: @rq's current task stays runnable, so tasks
+ * for which desktop_queued_for_idle() is true are skipped.
  */
-static struct task_struct *desktop_steal(struct rq *rq, u64 best_key)
+static struct task_struct *desktop_steal(struct rq *rq, u64 best_key,
+					 bool runs_on)
 {
 	struct desktop_rq *dq = desktop_rq_of(rq), *chosen_dq;
 	struct task_struct *best = NULL;
@@ -946,6 +973,8 @@ static struct task_struct *desktop_steal(struct rq *rq, u64 best_key)
 		     node = node->next[0]) {
 			struct task_struct *t = desktop_task_of(node);
 
+			if (runs_on && desktop_queued_for_idle(t))
+				continue;
 			if (desktop_can_take(task_rq(t), t, this_cpu)) {
 				found = t;
 				break;
@@ -986,7 +1015,7 @@ struct task_struct *pick_task_desktop(struct rq *rq, struct rq_flags *rf)
 {
 	struct desktop_rq *dq = desktop_rq_of(rq);
 	struct task_struct *donor = rq->donor, *p = NULL, *t = NULL, *stolen;
-	bool preferred;
+	bool preferred, runs_on = false;
 	struct skiplist_node *node;
 	int cpu = cpu_of(rq);
 	u64 key = U64_MAX;
@@ -1004,6 +1033,7 @@ struct task_struct *pick_task_desktop(struct rq *rq, struct rq_flags *rf)
 		desktop_check_deadline(rq, donor);
 		p = donor;
 		key = desktop_key(donor);
+		runs_on = true;
 	}
 
 	/* The tasks that may run only here, while the queue is shared */
@@ -1035,14 +1065,16 @@ struct task_struct *pick_task_desktop(struct rq *rq, struct rq_flags *rf)
 		struct task_struct *n = desktop_task_of(node);
 		struct rq *src = task_rq(n);
 
-		if (src == rq || (preferred && desktop_can_take(src, n, cpu))) {
+		if (src == rq ||
+		    (preferred && !(runs_on && desktop_queued_for_idle(n)) &&
+		     desktop_can_take(src, n, cpu))) {
 			t = n;
 			key = node->key;
 			break;
 		}
 	}
 
-	stolen = sched_core_enabled(rq) ? NULL : desktop_steal(rq, key);
+	stolen = sched_core_enabled(rq) ? NULL : desktop_steal(rq, key, runs_on);
 	if (stolen) {
 		p = stolen;
 	} else if (t) {
