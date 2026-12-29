@@ -485,6 +485,14 @@ static enum desktop_locality desktop_locality(int a, int b)
  * idle sibling beats one with no sibling, which on hybrid CPUs prefers the
  * cores with SMT. Of two equal CPUs, the one that went idle last is
  * likelier to still run at a high frequency.
+ *
+ * A CPU's bit in desktop_idle_mask stays set until the CPU switches away
+ * from idle, so it is still set for a CPU a task was just woken onto,
+ * queued there or on its wake list. Such a CPU, or a preempted vCPU,
+ * ranks after every CPU that available_idle_cpu() finds idle: a second
+ * wakeup in that window (pthread_cond_broadcast()) would otherwise land
+ * on the same CPU and wait behind the first while other CPUs idle. It
+ * still beats preempting a running task, when no CPU is truly idle.
  */
 #define DESKTOP_IDLE_NO_SIBLING		BIT(0)
 #define DESKTOP_IDLE_DIFF_THREAD	BIT(1)
@@ -493,6 +501,7 @@ static enum desktop_locality desktop_locality(int a, int b)
 #define DESKTOP_IDLE_DIFF_CACHE		BIT(4)
 #define DESKTOP_IDLE_THREAD_BUSY	BIT(5)
 #define DESKTOP_IDLE_DIFF_NODE		BIT(6)
+#define DESKTOP_IDLE_NOT_AVAILABLE	BIT(7)
 
 static unsigned int desktop_idle_rank(int prev_cpu, int cpu)
 {
@@ -535,12 +544,15 @@ static int desktop_best_idle_cpu(int prev_cpu, const struct cpumask *idle)
 	unsigned long best_idle_jiffy = 0;
 	int cpu, best_cpu = -1;
 
-	if (cpumask_test_cpu(prev_cpu, idle))
+	if (cpumask_test_cpu(prev_cpu, idle) && available_idle_cpu(prev_cpu))
 		return prev_cpu;
 
 	for_each_cpu(cpu, idle) {
 		unsigned int rank = desktop_idle_rank(prev_cpu, cpu);
 		unsigned long idle_jiffy = READ_ONCE(cpu_rq(cpu)->dt.idle_jiffy);
+
+		if (!available_idle_cpu(cpu))
+			rank |= DESKTOP_IDLE_NOT_AVAILABLE;
 
 		if (rank < best_rank ||
 		    (rank == best_rank && time_after(idle_jiffy, best_idle_jiffy))) {
