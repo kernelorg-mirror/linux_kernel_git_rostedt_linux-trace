@@ -1358,6 +1358,29 @@ static void do_sched_yield(void)
 	schedule();
 }
 
+/*
+ * Nothing to yield to: let sched_yield() return without the runqueue
+ * lock, which a governor may have CPUs share. Only for the task the CPU
+ * runs for itself: with proxy execution, the donor's class decides. Only
+ * the system call: the schedule() of the kernel's yield() is a voluntary
+ * context switch, a quiescent state for RCU and RCU Tasks even when the
+ * same task runs on, and a grace period may be waiting for a kernel
+ * thread that loops on yield().
+ */
+static bool sched_yield_skip(void)
+{
+	struct rq *rq;
+
+	guard(preempt)();
+	rq = this_rq();
+	/* rq->donor changes only in __schedule() on this CPU */
+	if (rq->donor != current || current->sched_class != sched_gov_class() ||
+	    !sched_gov_yield_skip(current))
+		return false;
+	schedstat_inc(rq->yld_count);
+	return true;
+}
+
 /**
  * sys_sched_yield - yield the current processor to other threads.
  *
@@ -1368,7 +1391,8 @@ static void do_sched_yield(void)
  */
 SYSCALL_DEFINE0(sched_yield)
 {
-	do_sched_yield();
+	if (!sched_yield_skip())
+		do_sched_yield();
 	return 0;
 }
 
