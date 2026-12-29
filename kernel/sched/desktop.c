@@ -19,6 +19,7 @@
  * Until it is a governor, no task is ever in this class.
  */
 #include <linux/debugfs.h>
+#include <linux/sched/clock.h>
 #include "sched.h"
 #include "pelt.h"
 
@@ -1258,6 +1259,67 @@ static void task_tick_desktop(struct rq *rq, struct task_struct *curr, int queue
  */
 static void yield_task_desktop(struct rq *rq)
 {
+}
+
+/*
+ * The yield_skip op: whether that pick is sure to keep @p, the current
+ * task, running, so that sched_yield() need not take the runqueue lock,
+ * which all the CPUs sharing a queue contend for. Called with preemption
+ * disabled and no lock held, so the keys are read locklessly; a task
+ * queued just after the reads could as well have come just after the
+ * pick. Whatever the pick might do differently takes the lock:
+ *
+ *  - renew @p's slice and deadline first: a slice used up, counting what
+ *    @p ran since its last update, a SCHED_BATCH task, or a reschedule
+ *    already due;
+ *  - take a task from the shared queue with a deadline as early as @p's,
+ *    or from the CPU's local queue, which has no best key to read, so
+ *    any task there counts;
+ *  - take an earlier task from another group's queue, see desktop_steal();
+ *  - push @p off a CPU going offline (balance_push()).
+ */
+bool desktop_yield_skip(struct task_struct *p)
+{
+	struct rq *rq = this_rq();
+	struct desktop_rq *dq = desktop_rq_of(rq);
+	u64 key = desktop_key(p);
+	s64 ran;
+	int cpu;
+
+	if (test_tsk_need_resched(p) || p->policy == SCHED_BATCH)
+		return false;
+
+	/*
+	 * The slice as the pick would see it, after update_curr_desktop():
+	 * less what @p ran since the last update. exec_start is in the task
+	 * clock, which leaves out IRQ and steal time, so count the task
+	 * clock up to the rq's last clock update, and the CPU's clock since.
+	 * The two rq clocks may be read from either side of an update made
+	 * meanwhile, off by that update, and on 32-bit the u64 reads may
+	 * tear: the tick or hrtick still ends the slice.
+	 */
+	ran = max_t(s64, READ_ONCE(rq->clock_task) - READ_ONCE(p->se.exec_start), 0) +
+	      max_t(s64, sched_clock_cpu(cpu_of(rq)) - READ_ONCE(rq->clock), 0);
+	if (READ_ONCE(p->dt.time_slice) - ran < (s64)DESKTOP_RESCHED_NS)
+		return false;
+
+	if (READ_ONCE(dq->best_key) <= key || READ_ONCE(rq->dt.local.entries))
+		return false;
+
+	/* Off a CPU no longer preferred, schedule() may push @p away */
+	if (!cpu_preferred(cpu_of(rq)))
+		return false;
+	/* Core scheduling takes no task from another core's queue */
+	if (sched_core_enabled(rq))
+		return true;
+
+	for_each_cpu(cpu, cpu_online_mask) {
+		struct desktop_rq *sq = desktop_rq_of(cpu_rq(cpu));
+
+		if (sq != dq && READ_ONCE(sq->best_key) < key)
+			return false;
+	}
+	return true;
 }
 
 /*

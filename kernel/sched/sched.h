@@ -175,7 +175,7 @@ struct cpuidle_state;
 #define sched_gov_desktop_init_task_new			sched_gov_desktop_nop_task
 #define sched_gov_desktop_setparam			sched_gov_desktop_setparam_nop
 #define sched_gov_desktop_task_slice			task_slice_desktop
-#define sched_gov_desktop_yield_skip			sched_gov_yield_skip_never
+#define sched_gov_desktop_yield_skip			desktop_yield_skip
 #define sched_gov_desktop_print_sysctl			print_desktop_sysctl
 #define sched_gov_desktop_print_cpu			print_desktop_stats
 #define sched_gov_desktop_print_task_header		print_desktop_task_header
@@ -3694,6 +3694,7 @@ extern struct task_struct *pick_task_desktop(struct rq *rq, struct rq_flags *rf)
 extern void init_desktop_task(struct task_struct *p);
 extern void init_desktop_task_switch(struct task_struct *p);
 extern u64 task_slice_desktop(struct task_struct *p);
+extern bool desktop_yield_skip(struct task_struct *p);
 extern void print_desktop_sysctl(struct seq_file *m);
 extern void print_desktop_stats(struct seq_file *m, int cpu);
 extern void print_desktop_task_header(struct seq_file *m);
