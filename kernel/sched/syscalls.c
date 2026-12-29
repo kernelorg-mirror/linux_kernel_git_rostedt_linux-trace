@@ -1346,6 +1346,21 @@ static void do_sched_yield(void)
 	struct rq_flags rf;
 	struct rq *rq;
 
+	/*
+	 * Nothing to yield to: return without the runqueue lock, which a
+	 * governor may have CPUs share. Only for the task the CPU runs for
+	 * itself: with proxy execution, the donor's class decides.
+	 */
+	scoped_guard (preempt) {
+		rq = this_rq();
+		if (READ_ONCE(rq->donor) == current &&
+		    current->sched_class == sched_gov_class() &&
+		    sched_gov_yield_skip(current)) {
+			schedstat_inc(rq->yld_count);
+			return;
+		}
+	}
+
 	rq = this_rq_lock_irq(&rf);
 
 	schedstat_inc(rq->yld_count);

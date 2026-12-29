@@ -138,6 +138,7 @@ struct cpuidle_state;
 #define sched_gov_server_update_idle			sched_gov_update_idle_nop
 #define sched_gov_server_setparam			__setparam_fair
 #define sched_gov_server_task_slice			task_slice_fair
+#define sched_gov_server_yield_skip			sched_gov_yield_skip_never
 #define sched_gov_server_init_task			init_fair_task
 #define sched_gov_server_init_task_fork			init_fair_task_fork
 #define sched_gov_server_init_task_new			init_fair_task_new
@@ -174,6 +175,7 @@ struct cpuidle_state;
 #define sched_gov_desktop_init_task_new			sched_gov_desktop_nop_task
 #define sched_gov_desktop_setparam			sched_gov_desktop_setparam_nop
 #define sched_gov_desktop_task_slice			task_slice_desktop
+#define sched_gov_desktop_yield_skip			sched_gov_yield_skip_never
 #define sched_gov_desktop_print_sysctl			print_desktop_sysctl
 #define sched_gov_desktop_print_cpu			print_desktop_stats
 #define sched_gov_desktop_print_task_header		print_desktop_task_header
@@ -560,6 +562,29 @@ DECLARE_SCHED_GOV_OP(task_slice);
 static __always_inline u64 sched_gov_task_slice(struct task_struct *p)
 {
 	return sched_gov_call(task_slice, p);
+}
+
+/* For a governor whose sched_yield() always takes the runqueue lock */
+static inline bool sched_gov_yield_skip_never(struct task_struct *p)
+{
+	return false;
+}
+
+DECLARE_SCHED_GOV_OP(yield_skip);
+
+/*
+ * sched_gov_yield_skip - whether sched_yield() by @p may return at once
+ *
+ * Called by sched_yield() for the current task @p, while it is in the
+ * governor's class, with preemption disabled and no lock held, before the
+ * runqueue lock is taken. Return true only when the yield_task op and the
+ * pick that follows are sure to run @p on and change nothing: sched_yield()
+ * then returns without the lock and without calling schedule(). Returning
+ * false is always correct.
+ */
+static __always_inline bool sched_gov_yield_skip(struct task_struct *p)
+{
+	return sched_gov_call(yield_skip, p);
 }
 
 /*

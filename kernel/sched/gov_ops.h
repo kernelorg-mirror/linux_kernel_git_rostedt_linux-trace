@@ -26,6 +26,7 @@ SCHED_GOV_OP(init_task_new, void, (struct task_struct *p), (p))
 SCHED_GOV_OP(setparam, void,
 	     (struct task_struct *p, const struct sched_attr *attr), (p, attr))
 SCHED_GOV_OP(task_slice, u64, (struct task_struct *p), (p))
+SCHED_GOV_OP(yield_skip, bool, (struct task_struct *p), (p))
 
 SCHED_GOV_OP(print_sysctl, void, (struct seq_file *m), (m))
 SCHED_GOV_OP(print_cpu, void, (struct seq_file *m, int cpu), (m, cpu))
