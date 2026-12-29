@@ -235,7 +235,36 @@ static void rq_offline_desktop(struct rq *rq)
 
 void desktop_activate(void)
 {
+	struct rq_flags rf;
+	u64 niffies = 0;
+	int cpu;
+
 	cpumask_clear(&desktop_idle_mask);
+
+	/*
+	 * Bring the queues' clocks to the furthest, as desktop_steal() does
+	 * for two: a CPU may now use a queue that was unused while it shared
+	 * another, and the tasks sched_gov_reshare() queues again keep their
+	 * deadlines.
+	 */
+	for_each_online_cpu(cpu) {
+		struct rq *rq = cpu_rq(cpu);
+
+		rq_lock(rq, &rf);
+		update_rq_clock(rq);
+		update_niffies(rq);
+		niffies = max(niffies, desktop_rq_of(rq)->niffies);
+		rq_unlock(rq, &rf);
+	}
+	for_each_online_cpu(cpu) {
+		struct rq *rq = cpu_rq(cpu);
+		struct desktop_rq *dq;
+
+		rq_lock(rq, &rf);
+		dq = desktop_rq_of(rq);
+		dq->niffies = max(dq->niffies, niffies);
+		rq_unlock(rq, &rf);
+	}
 }
 
 #ifdef CONFIG_SCHED_RQSHARE
@@ -243,8 +272,9 @@ void desktop_activate(void)
  * Which CPUs share a queue, and the runqueue lock, as MuQSS's rqshare: none,
  * the threads of a core, the cores of a cache (the MC sched domain), those
  * of a NUMA node, or all CPUs. Set with rqshare= at boot or through
- * /sys/kernel/debug/sched/desktop_rqshare, it takes effect when the desktop
- * governor next becomes the active one from another.
+ * /sys/kernel/debug/sched/desktop_rqshare. A write takes effect at once
+ * while the desktop governor is active (see sched_gov_reshare()), and when
+ * it next becomes the active one otherwise.
  */
 enum desktop_rqshare {
 	DESKTOP_RQSHARE_NONE,
@@ -263,6 +293,8 @@ static const char * const desktop_rqshare_names[] = {
 };
 
 static enum desktop_rqshare desktop_rqshare = DESKTOP_RQSHARE_MC;
+/* Serializes writes of desktop_rqshare with their regrouping */
+static DEFINE_MUTEX(desktop_rqshare_mutex);
 
 static const struct cpumask *desktop_share_smt(int cpu)
 {
@@ -358,7 +390,18 @@ static ssize_t desktop_rqshare_write(struct file *filp, const char __user *ubuf,
 	level = desktop_rqshare_parse(buf);
 	if (level < 0)
 		return level;
-	WRITE_ONCE(desktop_rqshare, level);
+
+	scoped_guard (mutex, &desktop_rqshare_mutex) {
+		enum desktop_rqshare old = desktop_rqshare;
+		int ret;
+
+		WRITE_ONCE(desktop_rqshare, level);
+		ret = sched_gov_reshare(desktop_share_mask);
+		if (ret) {
+			WRITE_ONCE(desktop_rqshare, old);
+			return ret;
+		}
+	}
 
 	*ppos += cnt;
 	return cnt;

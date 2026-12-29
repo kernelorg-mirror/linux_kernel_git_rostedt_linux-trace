@@ -5554,9 +5554,11 @@ struct sched_governor {
 	/*
 	 * Optional: called when a switch makes this governor the active one,
 	 * with every online CPU stopped, and so none of them idle, before its
-	 * tasks are moved to it. Offline CPUs stay idle. For state the
-	 * governor keeps outside of tasks and task groups, which its ops did
-	 * not keep up while it was not active.
+	 * tasks are moved to it; and by sched_gov_reshare() after it has the
+	 * runqueues share locks anew, before the tasks it took off the queues
+	 * are queued again. Offline CPUs stay idle. For state the governor
+	 * keeps outside of tasks and task groups, which its ops did not keep
+	 * up while it was not active, or which the queues' grouping changes.
 	 */
 	void				(*activate)(void);
 	/*
@@ -5588,6 +5590,7 @@ extern void sched_rqshare_apply(sched_rqshare_mask_f mask);
 extern void sched_rqshare_remove(void);
 extern bool sched_rqshare_applied(void);
 extern const struct cpumask *sched_rqshare_group(int cpu);
+extern int sched_gov_reshare(sched_rqshare_mask_f (*share_mask)(void));
 #else
 static inline void sched_rqshare_enable(void) { }
 static inline void sched_rqshare_disable(void) { }

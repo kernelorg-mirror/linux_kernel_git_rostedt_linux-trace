@@ -283,6 +283,112 @@ static int sched_gov_switch_stopped(void *data)
 	return 0;
 }
 
+#ifdef CONFIG_SCHED_RQSHARE
+/* Take @p off its queue, or put it back on, if queued in @class */
+static void sched_gov_requeue_task(struct task_struct *p,
+				   const struct sched_class *class, bool off)
+{
+	struct rq_flags rf;
+	struct rq *rq;
+
+	/* With every CPU stopped, no task is queued or dequeued meanwhile */
+	if (p->sched_class != class || !task_on_rq_queued(p))
+		return;
+	rq = task_rq_lock(p, &rf);
+	/* Every CPU runs its stopper */
+	WARN_ON_ONCE(task_current(rq, p));
+	update_rq_clock(rq);
+	if (off)
+		dequeue_task(rq, p, DEQUEUE_SAVE | DEQUEUE_MOVE | DEQUEUE_NOCLOCK);
+	else
+		enqueue_task(rq, p, ENQUEUE_RESTORE | ENQUEUE_MOVE | ENQUEUE_NOCLOCK);
+	task_rq_unlock(rq, p, &rf);
+}
+
+/* Take every task queued in @class off its queue, or put it back on */
+static void sched_gov_requeue_all(const struct sched_class *class, bool off)
+{
+	struct sched_tasks_node *pos;
+
+	list_for_each_entry(pos, &sched_tasks, node) {
+		if (!pos->cursor)
+			sched_gov_requeue_task(container_of(pos, struct task_struct,
+							    sched_tasks_node),
+					       class, off);
+		touch_nmi_watchdog();
+	}
+}
+
+/*
+ * The regrouping proper, with every CPU stopped: no task runs but the
+ * stoppers, so the active governor's runnable tasks are all on its
+ * queues, and no rq lock is held. Take them off, have the runqueues share
+ * locks as @data says, and queue them again, on the queues of their CPUs
+ * as now grouped. They keep their deadlines, slices and the rest. A task
+ * not queued is in none of the governor's queues, and comes in through
+ * the regrouped ones when woken: forks in progress need not be waited for.
+ */
+static int sched_gov_reshare_stopped(void *data)
+{
+	const struct sched_class *class = sched_gov_cur->class;
+	sched_rqshare_mask_f mask = data;
+
+	sched_gov_requeue_all(class, true);
+	if (mask)
+		sched_rqshare_apply(mask);
+	else
+		sched_rqshare_remove();
+	if (sched_gov_cur->activate)
+		sched_gov_cur->activate();
+	sched_gov_requeue_all(class, false);
+	return 0;
+}
+
+/*
+ * sched_gov_reshare - regroup the runqueues as the active governor now asks
+ *
+ * For a governor whose share_mask() changed, which passes its share_mask:
+ * while it is the active governor, ask it again and have the runqueues
+ * share locks as it says at once, with the tasks queued moved to the
+ * queues of the new groups. While another governor is active, do nothing:
+ * the next switch to it asks. Fails with -EBUSY if the runqueues are to
+ * share locks while core scheduling is in use.
+ */
+int sched_gov_reshare(sched_rqshare_mask_f (*share_mask)(void))
+{
+	sched_rqshare_mask_f mask;
+	int ret = 0;
+
+	/* As for a switch: sched_ext changes classes too */
+	scx_enable_lock();
+	mutex_lock(&sched_gov_mutex);
+	if (sched_gov_cur->share_mask != share_mask)
+		goto unlock;
+
+	sched_rqshare_lock();
+	mask = share_mask();
+	if (mask && sched_rqshare_core_in_use()) {
+		pr_info("sched: core scheduling in use, %s shares no runqueues\n",
+			sched_gov_cur->name);
+		ret = -EBUSY;
+	} else {
+		if (mask)
+			sched_rqshare_enable();
+		cpus_read_lock();
+		ret = stop_machine_cpuslocked(sched_gov_reshare_stopped,
+					      (void *)mask, NULL);
+		cpus_read_unlock();
+		if (!sched_rqshare_applied())
+			sched_rqshare_disable();
+	}
+	sched_rqshare_unlock();
+unlock:
+	mutex_unlock(&sched_gov_mutex);
+	scx_enable_unlock();
+	return ret;
+}
+#endif
+
 /*
  * The fork gate. A switch goes through only while no fork is between
  * sched_fork() and sched_post_fork(), and enough forks can keep that from
