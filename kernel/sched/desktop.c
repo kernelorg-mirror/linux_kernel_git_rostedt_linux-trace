@@ -492,7 +492,10 @@ static enum desktop_locality desktop_locality(int a, int b)
  * ranks after every CPU that available_idle_cpu() finds idle: a second
  * wakeup in that window (pthread_cond_broadcast()) would otherwise land
  * on the same CPU and wait behind the first while other CPUs idle. It
- * still beats preempting a running task, when no CPU is truly idle.
+ * still beats preempting a running task, when no CPU is truly idle. For
+ * the same reason such a CPU makes its SMT siblings rank as having a busy
+ * sibling: a task woken onto it will soon run there, and a second task
+ * woken onto its sibling would share a core while other cores idle.
  */
 #define DESKTOP_IDLE_NO_SIBLING		BIT(0)
 #define DESKTOP_IDLE_DIFF_THREAD	BIT(1)
@@ -503,7 +506,32 @@ static enum desktop_locality desktop_locality(int a, int b)
 #define DESKTOP_IDLE_DIFF_NODE		BIT(6)
 #define DESKTOP_IDLE_NOT_AVAILABLE	BIT(7)
 
-static unsigned int desktop_idle_rank(int prev_cpu, int cpu)
+/*
+ * Whether an SMT sibling of @cpu runs, or is about to run, a task. The
+ * candidates, @idle, were each tested once by desktop_best_idle_cpu(),
+ * those idle going into @avail; a sibling that is not a candidate (not
+ * allowed or not preferred) is tested here.
+ */
+static bool desktop_sibling_busy(int cpu, const struct cpumask *siblings,
+				 const struct cpumask *idle,
+				 const struct cpumask *avail)
+{
+	int sib;
+
+	for_each_cpu_andnot(sib, siblings, avail) {
+		if (sib == cpu)
+			continue;
+		if (cpumask_test_cpu(sib, idle) ||
+		    !cpumask_test_cpu(sib, &desktop_idle_mask) ||
+		    !available_idle_cpu(sib))
+			return true;
+	}
+	return false;
+}
+
+static unsigned int desktop_idle_rank(int prev_cpu, int cpu,
+				      const struct cpumask *idle,
+				      const struct cpumask *avail)
 {
 	const struct cpumask *siblings = topology_sibling_cpumask(cpu);
 	struct sched_domain *llc;
@@ -532,26 +560,42 @@ static unsigned int desktop_idle_rank(int prev_cpu, int cpu)
 
 	if (cpumask_weight(siblings) == 1)
 		rank |= DESKTOP_IDLE_NO_SIBLING;
-	else if (!cpumask_subset(siblings, &desktop_idle_mask))
+	else if (desktop_sibling_busy(cpu, siblings, idle, avail))
 		rank |= DESKTOP_IDLE_THREAD_BUSY;
 
 	return rank;
 }
 
+static DEFINE_PER_CPU(cpumask_var_t, desktop_avail_mask);
+
+/*
+ * The best CPU of @idle for a task whose previous CPU is @prev_cpu. The
+ * caller has interrupts disabled, for the per-CPU masks.
+ */
 static int desktop_best_idle_cpu(int prev_cpu, const struct cpumask *idle)
 {
+	struct cpumask *avail = this_cpu_cpumask_var_ptr(desktop_avail_mask);
 	unsigned int best_rank = UINT_MAX;
 	unsigned long best_idle_jiffy = 0;
 	int cpu, best_cpu = -1;
 
+	lockdep_assert_irqs_disabled();
+
 	if (cpumask_test_cpu(prev_cpu, idle) && available_idle_cpu(prev_cpu))
 		return prev_cpu;
 
+	/* Each CPU once, as the ranking of its siblings reads it too */
+	cpumask_clear(avail);
 	for_each_cpu(cpu, idle) {
-		unsigned int rank = desktop_idle_rank(prev_cpu, cpu);
+		if (available_idle_cpu(cpu))
+			__cpumask_set_cpu(cpu, avail);
+	}
+
+	for_each_cpu(cpu, idle) {
+		unsigned int rank = desktop_idle_rank(prev_cpu, cpu, idle, avail);
 		unsigned long idle_jiffy = READ_ONCE(cpu_rq(cpu)->dt.idle_jiffy);
 
-		if (!available_idle_cpu(cpu))
+		if (!cpumask_test_cpu(cpu, avail))
 			rank |= DESKTOP_IDLE_NOT_AVAILABLE;
 
 		if (rank < best_rank ||
@@ -1530,6 +1574,8 @@ void sched_group_set_bandwidth_desktop(struct task_group *tg, u64 period,
 void __init init_desktop_rq(struct rq *rq)
 {
 	zalloc_cpumask_var_node(&per_cpu(desktop_select_mask, cpu_of(rq)),
+				GFP_KERNEL, cpu_to_node(cpu_of(rq)));
+	zalloc_cpumask_var_node(&per_cpu(desktop_avail_mask, cpu_of(rq)),
 				GFP_KERNEL, cpu_to_node(cpu_of(rq)));
 	skiplist_init(&rq->dt.queue);
 	skiplist_init(&rq->dt.local);
