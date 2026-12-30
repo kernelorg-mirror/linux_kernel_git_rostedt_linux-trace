@@ -144,6 +144,10 @@ static inline void update_idle_rq_clock_pelt(struct rq *rq)
 	u32 util_sum = rq->cfs.avg.util_sum;
 	util_sum += rq->avg_rt.util_sum;
 	util_sum += rq->avg_dl.util_sum;
+#ifdef CONFIG_SCHED_GOV_DESKTOP
+	/* The desktop governor's tasks keep no fair utilization */
+	util_sum += rq->avg_gov.util_sum;
+#endif
 
 	/*
 	 * Reflecting stolen time makes sense only if the idle
