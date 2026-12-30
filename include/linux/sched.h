@@ -599,6 +599,8 @@ struct sched_desktop_entity {
 	bool				local;
 	/* Its se.avg.util_avg as added to its CPU's sum, while on_rq */
 	unsigned long			util;
+	/* Its estimated utilization as added to its CPU's, while on_rq */
+	unsigned int			util_est;
 };
 #endif
 

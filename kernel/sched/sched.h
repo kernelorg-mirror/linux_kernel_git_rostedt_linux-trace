@@ -1437,6 +1437,8 @@ struct desktop_rq {
 	 * not decayed until it is picked or dequeued); read locklessly
 	 */
 	unsigned long		util_avg;
+	/* The sum of their estimated utilization, see util_est_update() */
+	unsigned int		util_est;
 	/* The first key in the queue, U64_MAX if empty; read locklessly */
 	u64			best_key;
 	/*

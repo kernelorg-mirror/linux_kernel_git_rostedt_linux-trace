@@ -1306,6 +1306,8 @@ void print_desktop_stats(struct seq_file *m, int cpu)
 	/* The sum of this CPU's queued tasks', running or not */
 	SEQ_printf(m, "  .%-30s: %lu\n", "util_queued",
 		   READ_ONCE(rq->dt.util_avg));
+	SEQ_printf(m, "  .%-30s: %u\n", "util_est_queued",
+		   READ_ONCE(rq->dt.util_est));
 }
 
 void print_desktop_task_header(struct seq_file *m)
@@ -1547,6 +1549,7 @@ void print_desktop_task_sched(struct seq_file *m, struct task_struct *p,
 	P(se.avg.runnable_avg);
 	P(se.avg.util_avg);
 	P(se.avg.last_update_time);
+	PM(se.avg.util_est, ~UTIL_AVG_UNCHANGED);
 }
 #endif
 

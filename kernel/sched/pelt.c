@@ -382,7 +382,8 @@ int update_gov_rq_load_avg(u64 now, struct rq *rq, int running)
  * A desktop task, in the class while @queued, running or not, as a fair
  * task on its cfs_rq: there is no group hierarchy to propagate it in.
  * pelt_se_tp is not fired: its users may look at the entity's cfs_rq,
- * which desktop does not keep.
+ * which desktop does not keep. sched_util_est_se_tp, from
+ * util_est_update(), is, as it only looks at the entity.
  */
 int update_gov_task_load_avg(u64 now, struct sched_entity *se, int queued,
 			     int running)

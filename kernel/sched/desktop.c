@@ -970,6 +970,10 @@ static void enqueue_task_desktop(struct rq *rq, struct task_struct *p, int flags
 	p->dt.on_rq = true;
 	p->dt.util = p->se.avg.util_avg;
 	WRITE_ONCE(rq->dt.util_avg, rq->dt.util_avg + p->dt.util);
+	if (sched_feat(UTIL_EST)) {
+		p->dt.util_est = READ_ONCE(p->se.avg.util_est) & ~UTIL_AVG_UNCHANGED;
+		WRITE_ONCE(rq->dt.util_est, rq->dt.util_est + p->dt.util_est);
+	}
 	/* Not for a task moved here to run, see desktop_move() */
 	if (rq_share(rq) && !p->dt.local && !rq->dt.moving &&
 	    !is_idle_task(rq->curr))
@@ -995,8 +999,13 @@ static bool dequeue_task_desktop(struct rq *rq, struct task_struct *p, int flags
 		__dequeue_desktop(rq, p);
 	desktop_update_util(rq, p, task_current_donor(rq, p));
 	WRITE_ONCE(rq->dt.util_avg, rq->dt.util_avg - p->dt.util);
+	WRITE_ONCE(rq->dt.util_est, rq->dt.util_est - p->dt.util_est);
 	p->dt.util = 0;
+	p->dt.util_est = 0;
 	p->dt.on_rq = false;
+	/* The end of an activation: a sample of what @p needs */
+	if (flags & DEQUEUE_SLEEP)
+		util_est_update(&p->se);
 	/*
 	 * Up to date, and to be counted on another CPU, whose clock it is
 	 * not: whether set_task_cpu() or __set_task_cpu() moves it, the
@@ -1539,13 +1548,19 @@ static unsigned int get_rr_interval_desktop(struct rq *rq, struct task_struct *p
  * of its queued tasks' and of the time it spent running desktop tasks.
  * The first follows a task that moves; the second keeps a CPU whose tasks
  * sleep from dropping at once to the lowest frequency, as fair's sum keeps
- * the utilization of its blocked tasks, decaying.
+ * the utilization of its blocked tasks, decaying. As with fair, the sum of
+ * the queued tasks' estimated utilization counts too: a task that waits
+ * long between activations, as a game's thread for the GPU, has its
+ * utilization decay while it sleeps, but not what it is estimated to need.
  */
 unsigned long cpu_util_desktop(int cpu)
 {
 	struct rq *rq = cpu_rq(cpu);
 	unsigned long util = max(READ_ONCE(rq->avg_gov.util_avg),
 				 READ_ONCE(rq->dt.util_avg));
+
+	if (sched_feat(UTIL_EST))
+		util = max_t(unsigned long, util, READ_ONCE(rq->dt.util_est));
 
 	return min(util, arch_scale_cpu_capacity(cpu));
 }
@@ -1696,6 +1711,7 @@ void init_desktop_task(struct task_struct *p)
 	p->dt.deadline_diff = 0;
 	p->dt.time_slice = 0;
 	p->dt.util = 0;
+	p->dt.util_est = 0;
 }
 
 /*
