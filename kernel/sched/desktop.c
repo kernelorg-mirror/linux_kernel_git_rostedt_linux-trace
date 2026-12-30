@@ -718,6 +718,65 @@ static int select_task_rq_desktop(struct task_struct *p, int prev_cpu, int wake_
 	return prev_cpu;
 }
 
+/*
+ * An estimate of the PELT clock of @rq, whose lock is not held: its
+ * desktop average's last update, which is current while it runs desktop
+ * tasks. An idle CPU's is as of when it went idle: add the time since, as
+ * migrate_se_pelt_lag() does for fair. A CPU busy with tasks of another
+ * class updates its clock from the tick, which a 64-bit CPU can read.
+ */
+static u64 desktop_pelt_clock_estimate(struct rq *rq)
+{
+	u64 now = u64_u32_load_copy(rq->avg_gov.last_update_time,
+				    rq->avg_gov_last_update_time_copy);
+	bool idle;
+
+	rcu_read_lock();
+	idle = is_idle_task(rcu_dereference_all(rq->curr));
+	rcu_read_unlock();
+
+	if (idle) {
+#ifdef CONFIG_NO_HZ_COMMON
+		u64 idle_pelt = u64_u32_load(rq->clock_pelt_idle);
+
+		/* Paired with _update_idle_rq_clock_pelt(), as in fair */
+		smp_rmb();
+		if (idle_pelt > now)
+			now = idle_pelt + sched_clock_cpu(cpu_of(rq)) -
+			      u64_u32_load(rq->clock_idle);
+#endif
+	} else if (IS_ENABLED(CONFIG_64BIT)) {
+		/*
+		 * Read unordered: in the few instructions where the CPU goes
+		 * idle, the new clock_pelt may be seen with the old
+		 * lost_idle_time, which may decay a sleeping task more.
+		 */
+		u64 clock = READ_ONCE(rq->clock_pelt) - READ_ONCE(rq->lost_idle_time);
+
+		if ((s64)(clock - now) > 0)
+			now = clock;
+	}
+	return now;
+}
+
+/*
+ * @p moves to @new_cpu: its utilization is to be counted there from now
+ * on, with no decay for the time since, which the clock of @new_cpu does
+ * not measure. A queued task was brought up to date as it was taken off
+ * its old CPU, see dequeue_task_desktop(). One that sleeps, waking or
+ * having its affinity changed, is decayed up to an estimate of its old
+ * CPU's clock, as fair does.
+ */
+static void migrate_task_rq_desktop(struct task_struct *p, int new_cpu)
+{
+	struct sched_avg *sa = &p->se.avg;
+
+	if (sa->last_update_time)
+		update_gov_task_load_avg(desktop_pelt_clock_estimate(task_rq(p)),
+					 &p->se, 0, 0);
+	sa->last_update_time = 0;
+}
+
 static void update_curr_desktop(struct rq *rq)
 {
 	struct task_struct *curr = rq->donor;
@@ -875,6 +934,30 @@ static inline void desktop_stats_dequeue(struct rq *rq, struct task_struct *p,
 }
 
 /*
+ * Bring @p's utilization up to now, as fair keeps a task's: it grows while
+ * @p runs and decays while it waits or sleeps. While @p is in the class,
+ * it is part of the sum of its CPU's, which schedutil chooses the
+ * frequency from, so that the frequency follows the task when it moves,
+ * rather than having to ramp up again on the CPU it moved to.
+ */
+static void desktop_update_util(struct rq *rq, struct task_struct *p,
+				int running)
+{
+	struct sched_avg *sa = &p->se.avg;
+	u64 now = rq_clock_pelt(rq);
+
+	/* Moved here, already up to date, see migrate_task_rq_desktop() */
+	if (!sa->last_update_time)
+		sa->last_update_time = now;
+	update_gov_task_load_avg(now, &p->se, p->dt.on_rq, running);
+	if (p->dt.on_rq) {
+		WRITE_ONCE(rq->dt.util_avg,
+			   rq->dt.util_avg + sa->util_avg - p->dt.util);
+		p->dt.util = sa->util_avg;
+	}
+}
+
+/*
  * The running task is off the queue, as with MuQSS: set_next_task takes
  * it off and put_prev_task puts it back if it is still runnable.
  */
@@ -883,7 +966,10 @@ static void enqueue_task_desktop(struct rq *rq, struct task_struct *p, int flags
 	check_schedstat_required();
 	desktop_stats_enqueue(rq, p, flags);
 	__enqueue_desktop(rq, p);
+	desktop_update_util(rq, p, 0);
 	p->dt.on_rq = true;
+	p->dt.util = p->se.avg.util_avg;
+	WRITE_ONCE(rq->dt.util_avg, rq->dt.util_avg + p->dt.util);
 	/* Not for a task moved here to run, see desktop_move() */
 	if (rq_share(rq) && !p->dt.local && !rq->dt.moving &&
 	    !is_idle_task(rq->curr))
@@ -907,7 +993,17 @@ static bool dequeue_task_desktop(struct rq *rq, struct task_struct *p, int flags
 	desktop_stats_dequeue(rq, p, flags);
 	if (skiplist_node_queued(&p->dt.node))
 		__dequeue_desktop(rq, p);
+	desktop_update_util(rq, p, task_current_donor(rq, p));
+	WRITE_ONCE(rq->dt.util_avg, rq->dt.util_avg - p->dt.util);
+	p->dt.util = 0;
 	p->dt.on_rq = false;
+	/*
+	 * Up to date, and to be counted on another CPU, whose clock it is
+	 * not: whether set_task_cpu() or __set_task_cpu() moves it, the
+	 * next enqueue starts it from there.
+	 */
+	if (task_on_rq_migrating(p))
+		p->se.avg.last_update_time = 0;
 	rq->nr_gov_queued--;
 	sub_nr_running(rq, 1);
 	return true;
@@ -1162,6 +1258,7 @@ static void put_prev_task_desktop(struct rq *rq, struct task_struct *p,
 {
 	update_curr_desktop(rq);
 	update_gov_rq_load_avg(rq_clock_pelt(rq), rq, 1);
+	desktop_update_util(rq, p, 1);
 	WRITE_ONCE(rq->dt.curr_key, 0);
 	/* Not if dequeued with DEQUEUE_SAVE, to be enqueued again */
 	if (p->dt.on_rq) {
@@ -1192,8 +1289,9 @@ static void set_next_task_desktop(struct rq *rq, struct task_struct *p,
 	}
 	p->se.exec_start = rq_clock_task(rq);
 	WRITE_ONCE(rq->dt.curr_key, desktop_key(p));
-	/* Up to now this CPU ran something else */
+	/* Up to now this CPU ran something else, and @p waited */
 	update_gov_rq_load_avg(rq_clock_pelt(rq), rq, 0);
+	desktop_update_util(rq, p, 0);
 
 	/*
 	 * Without the hrtick, the tick is the only thing that ends a slice. A
@@ -1234,6 +1332,7 @@ static void task_tick_desktop(struct rq *rq, struct task_struct *curr, int queue
 
 	rq->dt.last_tick = rq_clock(rq);
 	update_gov_rq_load_avg(rq_clock_pelt(rq), rq, 1);
+	desktop_update_util(rq, curr, 1);
 	cpufreq_update_util(rq, 0);
 
 	/*
@@ -1436,14 +1535,19 @@ static unsigned int get_rr_interval_desktop(struct rq *rq, struct task_struct *p
 }
 
 /*
- * The utilisation a CPU's frequency is chosen from: the time it spent
- * running desktop tasks, kept per CPU like that of real-time tasks rather
- * than per task as fair keeps it. It does not follow a task that moves.
+ * The utilization a CPU's frequency is chosen from: the higher of the sum
+ * of its queued tasks' and of the time it spent running desktop tasks.
+ * The first follows a task that moves; the second keeps a CPU whose tasks
+ * sleep from dropping at once to the lowest frequency, as fair's sum keeps
+ * the utilization of its blocked tasks, decaying.
  */
 unsigned long cpu_util_desktop(int cpu)
 {
-	return min(READ_ONCE(cpu_rq(cpu)->avg_gov.util_avg),
-		   arch_scale_cpu_capacity(cpu));
+	struct rq *rq = cpu_rq(cpu);
+	unsigned long util = max(READ_ONCE(rq->avg_gov.util_avg),
+				 READ_ONCE(rq->dt.util_avg));
+
+	return min(util, arch_scale_cpu_capacity(cpu));
 }
 
 /*
@@ -1591,11 +1695,16 @@ void init_desktop_task(struct task_struct *p)
 	p->dt.deadline = 0;
 	p->dt.deadline_diff = 0;
 	p->dt.time_slice = 0;
+	p->dt.util = 0;
 }
 
 /*
  * The last step of a switch to the desktop governor, for every task, with
  * its rq locked and its clock updated: a new slice and a deadline from now.
+ * The task's utilization carries on from fair's. A sleeping task's was last
+ * updated by its cfs_rq's clock, which is behind the rq's by the time its
+ * group was throttled: it is decayed by that much more at its next wakeup,
+ * once.
  */
 void init_desktop_task_switch(struct task_struct *p)
 {
@@ -1605,6 +1714,36 @@ void init_desktop_task_switch(struct task_struct *p)
 
 	update_niffies(rq);
 	desktop_slice_expired(rq, p);
+}
+
+/*
+ * The last fork-time step, once the new task has a CPU, whose rq is locked:
+ * its utilization starts afresh, rather than as a copy of its parent's,
+ * at half of the CPU's spare capacity, as fair's
+ * post_init_entity_util_avg() starts a task on an idle cfs_rq, and so at
+ * most what fair would give it. Its estimate starts at 0, and it is
+ * brought up to date from its first enqueue on.
+ */
+void init_desktop_task_new(struct task_struct *p)
+{
+	struct sched_avg *sa = &p->se.avg;
+	struct rq *rq = task_rq(p);
+	long cap;
+
+	lockdep_assert_rq_held(rq);
+
+	cap = ((long)arch_scale_cpu_capacity(cpu_of(rq)) -
+	       (long)cpu_util_desktop(cpu_of(rq))) / 2;
+	memset(sa, 0, sizeof(*sa));
+	/* The sums are what ___update_load_avg() derives the averages from */
+	sa->load_avg = scale_load_down(p->se.load.weight);
+	sa->load_sum = get_pelt_divider(sa);
+	if (cap > 0) {
+		sa->util_avg = cap;
+		sa->util_sum = sa->util_avg * get_pelt_divider(sa);
+		sa->runnable_avg = sa->util_avg;
+		sa->runnable_sum = sa->runnable_avg * get_pelt_divider(sa);
+	}
 }
 
 u64 task_slice_desktop(struct task_struct *p)
@@ -1702,6 +1841,7 @@ DEFINE_SCHED_CLASS(desktop) = {
 	.set_next_task		= set_next_task_desktop,
 	.task_tick		= task_tick_desktop,
 	.select_task_rq		= select_task_rq_desktop,
+	.migrate_task_rq	= migrate_task_rq_desktop,
 	.set_cpus_allowed	= set_cpus_allowed_common,
 	.rq_offline		= rq_offline_desktop,
 	.task_fork		= task_fork_desktop,

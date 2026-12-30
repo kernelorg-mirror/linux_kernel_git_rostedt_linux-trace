@@ -597,6 +597,8 @@ struct sched_desktop_entity {
 	bool				on_rq;
 	/* Queued on its CPU's local queue, not on the one it shares */
 	bool				local;
+	/* Its se.avg.util_avg as added to its CPU's sum, while on_rq */
+	unsigned long			util;
 };
 #endif
 

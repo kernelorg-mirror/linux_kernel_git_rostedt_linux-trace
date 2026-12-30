@@ -1303,6 +1303,9 @@ void print_desktop_stats(struct seq_file *m, int cpu)
 	SEQ_printf(m, "  .%-30s: %llu\n", "best_key", READ_ONCE(dq->best_key));
 	SEQ_printf(m, "  .%-30s: %lu\n", "util_avg",
 		   READ_ONCE(rq->avg_gov.util_avg));
+	/* The sum of this CPU's queued tasks', running or not */
+	SEQ_printf(m, "  .%-30s: %lu\n", "util_queued",
+		   READ_ONCE(rq->dt.util_avg));
 }
 
 void print_desktop_task_header(struct seq_file *m)
@@ -1526,7 +1529,7 @@ void print_fair_task_sched(struct seq_file *m, struct task_struct *p,
 #ifdef CONFIG_SCHED_GOV_DESKTOP
 /*
  * The desktop governor's: its virtual deadline, how far ahead it was set,
- * and what is left of the time slice. It keeps none of fair's.
+ * what is left of the time slice, and its utilization, kept as fair's.
  */
 void print_desktop_task_sched(struct seq_file *m, struct task_struct *p,
 			      enum sched_gov_task_part part)
@@ -1541,6 +1544,9 @@ void print_desktop_task_sched(struct seq_file *m, struct task_struct *p,
 	PN(dt.deadline);
 	PN(dt.deadline_diff);
 	PN(dt.time_slice);
+	P(se.avg.runnable_avg);
+	P(se.avg.util_avg);
+	P(se.avg.last_update_time);
 }
 #endif
 

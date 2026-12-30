@@ -172,7 +172,7 @@ struct cpuidle_state;
 #define sched_gov_desktop_cpu_util_boost		cpu_util_desktop
 #define sched_gov_desktop_init_task			init_desktop_task
 #define sched_gov_desktop_init_task_fork		sched_gov_desktop_nop_task
-#define sched_gov_desktop_init_task_new			sched_gov_desktop_nop_task
+#define sched_gov_desktop_init_task_new			init_desktop_task_new
 #define sched_gov_desktop_setparam			sched_gov_desktop_setparam_nop
 #define sched_gov_desktop_task_slice			task_slice_desktop
 #define sched_gov_desktop_yield_skip			desktop_yield_skip
@@ -1431,6 +1431,12 @@ struct desktop_rq {
 	bool			moving;
 	/* This CPU's tasks on the queue, its own or the shared one */
 	unsigned int		nr_queue;
+	/*
+	 * The sum of the utilization of this CPU's desktop tasks queued,
+	 * running or not, each as of its last update (a waiting task's is
+	 * not decayed until it is picked or dequeued); read locklessly
+	 */
+	unsigned long		util_avg;
 	/* The first key in the queue, U64_MAX if empty; read locklessly */
 	u64			best_key;
 	/*
@@ -1907,8 +1913,11 @@ struct rq {
 	struct sched_avg	avg_rt;
 	struct sched_avg	avg_dl;
 #ifdef CONFIG_SCHED_GOV_DESKTOP
-	/* The desktop governor's running time; it tracks no task's own */
+	/* The desktop governor's running time */
 	struct sched_avg	avg_gov;
+#ifndef CONFIG_64BIT
+	u64			avg_gov_last_update_time_copy;
+#endif
 #endif
 #ifdef CONFIG_HAVE_SCHED_AVG_IRQ
 	struct sched_avg	avg_irq;
@@ -3693,6 +3702,7 @@ extern unsigned long cpu_util_desktop(int cpu);
 extern struct task_struct *pick_task_desktop(struct rq *rq, struct rq_flags *rf);
 extern void init_desktop_task(struct task_struct *p);
 extern void init_desktop_task_switch(struct task_struct *p);
+extern void init_desktop_task_new(struct task_struct *p);
 extern u64 task_slice_desktop(struct task_struct *p);
 extern bool desktop_yield_skip(struct task_struct *p);
 extern void print_desktop_sysctl(struct seq_file *m);

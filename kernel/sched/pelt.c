@@ -361,12 +361,35 @@ int update_rt_rq_load_avg(u64 now, struct rq *rq, int running)
 
 #ifdef CONFIG_SCHED_GOV_DESKTOP
 /*
- * The desktop governor, which keeps no per-task utilisation: as rt_rq.
+ * The desktop governor's running time on a CPU: as rt_rq. Its tasks'
+ * utilization is kept as fair's, see update_gov_task_load_avg().
  */
 int update_gov_rq_load_avg(u64 now, struct rq *rq, int running)
 {
-	if (___update_load_sum(now, &rq->avg_gov, running, running, running)) {
+	int ret;
+
+	ret = ___update_load_sum(now, &rq->avg_gov, running, running, running);
+	if (ret)
 		___update_load_avg(&rq->avg_gov, 1);
+	/* Even without a new period, the last update time may have moved */
+	u64_u32_store_copy(rq->avg_gov.last_update_time,
+			   rq->avg_gov_last_update_time_copy,
+			   rq->avg_gov.last_update_time);
+	return ret;
+}
+
+/*
+ * A desktop task, in the class while @queued, running or not, as a fair
+ * task on its cfs_rq: there is no group hierarchy to propagate it in.
+ * pelt_se_tp is not fired: its users may look at the entity's cfs_rq,
+ * which desktop does not keep.
+ */
+int update_gov_task_load_avg(u64 now, struct sched_entity *se, int queued,
+			     int running)
+{
+	if (___update_load_sum(now, &se->avg, queued, queued, running)) {
+		___update_load_avg(&se->avg, se_weight(se));
+		cfs_se_util_change(&se->avg);
 		return 1;
 	}
 

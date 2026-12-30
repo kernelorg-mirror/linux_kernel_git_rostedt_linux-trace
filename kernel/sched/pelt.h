@@ -12,6 +12,8 @@ int update_rt_rq_load_avg(u64 now, struct rq *rq, int running);
 int update_dl_rq_load_avg(u64 now, struct rq *rq, int running);
 #ifdef CONFIG_SCHED_GOV_DESKTOP
 int update_gov_rq_load_avg(u64 now, struct rq *rq, int running);
+int update_gov_task_load_avg(u64 now, struct sched_entity *se, int queued,
+			     int running);
 #endif
 bool update_other_load_avgs(struct rq *rq);
 
