@@ -1303,6 +1303,8 @@ void print_desktop_stats(struct seq_file *m, int cpu)
 	SEQ_printf(m, "  .%-30s: %llu\n", "best_key", READ_ONCE(dq->best_key));
 	SEQ_printf(m, "  .%-30s: %lu\n", "util_avg",
 		   READ_ONCE(rq->avg_gov.util_avg));
+	SEQ_printf(m, "  .%-30s: %lu\n", "runnable_avg",
+		   READ_ONCE(rq->avg_gov.runnable_avg));
 	/* The sum of this CPU's queued tasks', running or not */
 	SEQ_printf(m, "  .%-30s: %lu\n", "util_queued",
 		   READ_ONCE(rq->dt.util_avg));

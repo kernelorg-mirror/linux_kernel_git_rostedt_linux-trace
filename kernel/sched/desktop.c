@@ -933,6 +933,12 @@ static inline void desktop_stats_dequeue(struct rq *rq, struct task_struct *p,
 		__schedstat_set(p->stats.block_start, rq_clock(rq));
 }
 
+/* Bring this CPU's running time and runnable tasks up to now */
+static void desktop_update_rq_avg(struct rq *rq, bool running)
+{
+	update_gov_rq_load_avg(rq_clock_pelt(rq), rq, running);
+}
+
 /*
  * Bring @p's utilization up to now, as fair keeps a task's: it grows while
  * @p runs and decays while it waits or sleeps. While @p is in the class,
@@ -983,6 +989,14 @@ static void enqueue_task_desktop(struct rq *rq, struct task_struct *p, int flags
 	/* The first desktop task on this CPU needs the fair server */
 	if (!rq->nr_gov_queued)
 		dl_server_start(&rq->fair_server);
+	/*
+	 * Up to now, with one task fewer runnable. Only another task can
+	 * have been running desktop: @p itself is enqueued while running
+	 * only when it changes class or attributes, and the time since the
+	 * last update may then have been spent in another class.
+	 */
+	desktop_update_rq_avg(rq, rq->donor != p &&
+			      rq->donor->sched_class == &desktop_sched_class);
 	/* Before add_nr_running(): sched_can_stop_tick() reads it */
 	rq->nr_gov_queued++;
 	add_nr_running(rq, 1);
@@ -1013,6 +1027,8 @@ static bool dequeue_task_desktop(struct rq *rq, struct task_struct *p, int flags
 	 */
 	if (task_on_rq_migrating(p))
 		p->se.avg.last_update_time = 0;
+	/* Up to now, with one task more runnable */
+	desktop_update_rq_avg(rq, rq->donor->sched_class == &desktop_sched_class);
 	rq->nr_gov_queued--;
 	sub_nr_running(rq, 1);
 	return true;
@@ -1553,16 +1569,33 @@ static unsigned int get_rr_interval_desktop(struct rq *rq, struct task_struct *p
  * long between activations, as a game's thread for the GPU, has its
  * utilization decay while it sleeps, but not what it is estimated to need.
  */
-unsigned long cpu_util_desktop(int cpu)
+static unsigned long __cpu_util_desktop(int cpu, bool boost)
 {
 	struct rq *rq = cpu_rq(cpu);
 	unsigned long util = max(READ_ONCE(rq->avg_gov.util_avg),
 				 READ_ONCE(rq->dt.util_avg));
 
+	if (boost)
+		util = max(util, READ_ONCE(rq->avg_gov.runnable_avg));
 	if (sched_feat(UTIL_EST))
 		util = max_t(unsigned long, util, READ_ONCE(rq->dt.util_est));
 
 	return min(util, arch_scale_cpu_capacity(cpu));
+}
+
+unsigned long cpu_util_desktop(int cpu)
+{
+	return __cpu_util_desktop(cpu, false);
+}
+
+/*
+ * For the frequency, as cpu_util_cfs_boost(): a CPU with desktop tasks
+ * waiting to run counts the time they have been runnable, so that it
+ * runs faster rather than let them wait.
+ */
+unsigned long cpu_util_desktop_boost(int cpu)
+{
+	return __cpu_util_desktop(cpu, true);
 }
 
 /*

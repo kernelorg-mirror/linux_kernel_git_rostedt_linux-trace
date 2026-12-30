@@ -169,7 +169,7 @@ struct cpuidle_state;
 #define sched_gov_desktop_update_idle_core		sched_gov_desktop_nop_rq
 #define sched_gov_desktop_update_idle			update_idle_desktop
 #define sched_gov_desktop_cpu_util			cpu_util_desktop
-#define sched_gov_desktop_cpu_util_boost		cpu_util_desktop
+#define sched_gov_desktop_cpu_util_boost		cpu_util_desktop_boost
 #define sched_gov_desktop_init_task			init_desktop_task
 #define sched_gov_desktop_init_task_fork		sched_gov_desktop_nop_task
 #define sched_gov_desktop_init_task_new			init_desktop_task_new
@@ -3701,6 +3701,7 @@ extern void desktop_debugfs_init(struct dentry *parent);
 extern unsigned int sysctl_sched_desktop_rr_interval;
 extern void desktop_balance_trigger(struct rq *rq);
 extern unsigned long cpu_util_desktop(int cpu);
+extern unsigned long cpu_util_desktop_boost(int cpu);
 extern struct task_struct *pick_task_desktop(struct rq *rq, struct rq_flags *rf);
 extern void init_desktop_task(struct task_struct *p);
 extern void init_desktop_task_switch(struct task_struct *p);

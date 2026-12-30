@@ -361,14 +361,30 @@ int update_rt_rq_load_avg(u64 now, struct rq *rq, int running)
 
 #ifdef CONFIG_SCHED_GOV_DESKTOP
 /*
- * The desktop governor's running time on a CPU: as rt_rq. Its tasks'
- * utilization is kept as fair's, see update_gov_task_load_avg().
+ * The desktop governor's running time on a CPU: as rt_rq, but with the
+ * desktop tasks queued on it, running or not, as runnable, as fair's
+ * h_nr_runnable. Its tasks' utilization is kept as fair's, see
+ * update_gov_task_load_avg().
  */
 int update_gov_rq_load_avg(u64 now, struct rq *rq, int running)
 {
+	unsigned int runnable = 0;
 	int ret;
 
-	ret = ___update_load_sum(now, &rq->avg_gov, running, running, running);
+	/*
+	 * Under another governor, nr_gov_queued counts its tasks. During a
+	 * switch, the class changes before the tasks move, so for that while
+	 * the count may be either governor's: it decays away.
+	 */
+	if (sched_gov_class() == &desktop_sched_class)
+		runnable = rq->nr_gov_queued;
+
+	/*
+	 * The load is only there for the runnable count: ___update_load_sum()
+	 * counts nothing runnable without a load. load_avg is not used.
+	 */
+	ret = ___update_load_sum(now, &rq->avg_gov, running || runnable,
+				 runnable, running);
 	if (ret)
 		___update_load_avg(&rq->avg_gov, 1);
 	/* Even without a new period, the last update time may have moved */
